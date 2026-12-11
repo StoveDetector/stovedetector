@@ -13,10 +13,13 @@ and verifies:
   - Brief 2 s lid cover (< hot_threshold)
   - Low-threshold induction kettle (hot = 29 C)
   - Frame-rate invariance (1 Hz vs 4 Hz) & telemetry()
+  - Big pot slow cooling after electric coil cycling (0 false alarms)
+  - High-noise (1.5 C Gaussian) steady burner deadline bound
   - 50-seed Monte Carlo noise robustness at tau = 8000 s (in compiled C++)
   - 3D multi-angle thermal stove & MLX90640 camera simulation suite (7 mounts x 10 scenarios)
 """
 
+import csv
 import math
 import random
 import subprocess
@@ -255,7 +258,70 @@ def main():
         assert abs(t4[0]["tau_est_s"] - t1[0]["tau_est_s"]) / tau < 0.03
         print(f"PASS frame-rate invariance (1Hz tau={t1[0]['tau_est_s']:.0f}s vs 4Hz tau={t4[0]['tau_est_s']:.0f}s)")
 
-        # 9. 50-seed Monte Carlo noise robustness at tau = 8000 s
+        # 9. Big pot cooling after electric coil cycling (stovesim core/coil/off_cooling_bigpot/leave)
+        cmds_bigpot = []
+        first = True
+        for k in range(3600 * 4):
+            s = k * 0.25
+            if s < 600.0:
+                temp = 175.0 + 30.0 * (0.5 - 0.5 * math.cos(2 * math.pi * (s % 60.0) / 60.0))
+                present = True
+            else:
+                temp = 22.0 + (175.0 - 22.0) * math.exp(-(s - 600.0) / 5200.0)
+                present = False
+            now = 1000.0 + s
+            if first:
+                cmds_bigpot.append(f"init {temp:.6f} {now:.6f}")
+                first = False
+            cmds_bigpot.append(f"upd {temp:.6f} {now:.6f}")
+            if present:
+                cmds_bigpot.append(f"reset {now:.6f}")
+        alarm_bp, _, _ = run_cpp(exe, cmds_bigpot)
+        assert alarm_bp is None, f"Big pot cooling after coil cycling false-alarmed at {alarm_bp * 0.25:.1f}s"
+        print("PASS big pot slow cooling after coil cycling (0 false alarms)")
+
+        # 10. High-noise steady burner (1.5 C Gaussian corner noise, stovesim noise_gauss_corner1.5)
+        rng_n = random.Random(7)
+        cmds_noisy = ["init 190.0 1000.0"]
+        for k in range(1, 420 * 4):
+            s = k * 0.25
+            temp = 190.0 + rng_n.gauss(0.0, 1.5)
+            cmds_noisy.append(f"upd {temp:.6f} {1000.0 + s:.6f}")
+        alarm_n, _, _ = run_cpp(exe, cmds_noisy)
+        assert alarm_n is not None and 299.0 <= alarm_n * 0.25 <= 360.0, f"Noisy burner alarm out of bounds: {alarm_n}"
+        print(f"PASS high-noise (1.5C sigma) steady burner alarmed at {alarm_n * 0.25:.1f}s")
+
+        # 11. Real kitchen CSV recordings (anonymized real MLX90640 captures)
+        rec_dir = HERE / "recordings"
+        real_cases = [
+            ("boil_attended_1.csv", 65.0, 300.0, False),
+            ("boil_attended_2.csv", 65.0, 300.0, False),
+            ("slow_steel_cooldown.csv", 49.0, 300.0, False),
+            ("hot_cooldown_spurious.csv", 65.0, 300.0, False),
+            ("induction_rewarm_creep.csv", 49.0, 300.0, True),
+        ]
+        for fname, hot_c, dur_s, expect_alarm in real_cases:
+            cmds_rec = []
+            first = True
+            with (rec_dir / fname).open() as f:
+                for row in csv.DictReader(f):
+                    now = 1000.0 + float(row["t_s"])
+                    temp = float(row["max_temp_c"])
+                    mot = int(row["motion"])
+                    if first:
+                        cmds_rec.append(f"init {temp:.4f} {now:.4f}")
+                        first = False
+                    cmds_rec.append(f"upd {temp:.4f} {now:.4f}")
+                    if mot:
+                        cmds_rec.append(f"reset {now:.4f}")
+            alarm_r, _, _ = run_cpp(exe, cmds_rec, hot=hot_c, dur=dur_s)
+            if expect_alarm:
+                assert alarm_r is not None, f"Real trace {fname} failed to alarm"
+            else:
+                assert alarm_r is None, f"Real trace {fname} false-alarmed at step {alarm_r}"
+        print(f"PASS {len(real_cases)}/{len(real_cases)} real kitchen recordings (boils, slow cooldowns, rewarm)")
+
+        # 12. 50-seed Monte Carlo noise robustness at tau = 8000 s
         shape = (0.2857, 0.7143, 1.0, 0.7143, 0.2857, 0.0)
         a = math.exp(-0.25 / 5.0)
         dstart = 600.0 + max(450.0, 8000.0 * 0.12 + 330.0)
@@ -289,7 +355,7 @@ def main():
             assert alarm is None, f"Monte Carlo false alarm at seed={seed} step={alarm}"
         print("PASS 50/50 Monte Carlo noise seeds at tau=8000s (0 false alarms)")
 
-        # 10. 3D multi-angle thermal stove & MLX90640 camera simulation suite
+        # 13. 3D multi-angle thermal stove & MLX90640 camera simulation suite
         if sim_exe is not None:
             sys.stdout.flush()
             sim_cmd = [str(sim_exe)]

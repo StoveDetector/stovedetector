@@ -66,9 +66,9 @@ Using an ESP32-S3-DevKitC-1 instead? Flash with `pio run -e devkitc -t upload` (
 2. Open **`http://stovedetector.local`** (or the IP printed on serial) to view the live thermal heatmap, real-time `ThermalObserver` telemetry (`excess_c`, `tau_est_s`, `active_heat`, `remaining_s`), snooze controls, and settings.
 3. Hold the **BOOT** button for 5 seconds at any time to reopen the WiFi setup portal.
 
-### 4. Optional Webhook Alerts
+### 4. Optional Webhook Alerts (Home Assistant / ntfy.sh / Custom)
 
-Paste any `http://` or `https://` URL into **Webhook URL** in the web dashboard (e.g., Home Assistant webhook or `https://ntfy.sh/your-topic`). On `alarm` and `cleared` transitions, StoveDetector sends a JSON `POST`:
+Paste any `http://` or `https://` URL into **Webhook URL** in the web dashboard. On `alarm` and `cleared` transitions, StoveDetector sends a JSON `POST`:
 
 ```json
 {
@@ -83,21 +83,59 @@ Paste any `http://` or `https://` URL into **Webhook URL** in the web dashboard 
 }
 ```
 
+**Fastest phone push (`ntfy.sh`):** Install the [ntfy](https://ntfy.sh) app, pick a private topic, and paste `https://ntfy.sh/your-private-topic` into **Webhook URL**.
+
+**Home Assistant automation (`automations.yaml`):**
+
+```yaml
+alias: StoveDetector Alert
+trigger:
+  - platform: webhook
+    webhook_id: stovedetector_alert
+    local_only: true
+action:
+  - service: notify.mobile_app_your_phone
+    data:
+      title: "{{ 'Stove Alarm!' if trigger.json.event == 'alarm' else 'Stove Cleared' }}"
+      message: >
+        {{ trigger.json.device }}: {{ trigger.json.max_temp_c | round(0) }}°C
+        ({{ trigger.json.phase }}, {{ trigger.json.elapsed_s | round(0) }}s elapsed)
+```
+
+Then set **Webhook URL** on the device to `http://homeassistant.local:8123/api/webhook/stovedetector_alert` and click **Test Webhook**.
+
+### 5. Pre-Built Releases (No PlatformIO Required)
+
+Download `stovedetector-r5-merged.bin` from [GitHub Releases](../../releases) and flash directly at offset `0x0`:
+
+```bash
+esptool.py --chip esp32s3 write_flash 0x0 stovedetector-r5-merged.bin
+```
+
 ## How the Safety Algorithm Works
 
 `sd::ThermalObserver` models the cooktop as a first-order thermal RC plant in log excess temperature $y(t) = \ln(\max(T - T_{\text{room}},\, 5\text{ °C}))$, where passive Newton cooling is a straight line with slope $-1/\tau$. See [docs/thermal-observer-design.md](docs/thermal-observer-design.md) for the full derivation, debuggable telemetry fields, and benchmark results across 20 cooling traces, electric coil cycling, turned-down burners, and 50 Monte Carlo noise seeds.
 
 ## Running the C++ Safety Tests
 
-No ESP32 hardware required — compiles `firmware/lib/sdcore/src/*.cpp` and the 3D multi-angle thermal stove simulator natively with `g++`:
+No ESP32 hardware required — compiles `firmware/lib/sdcore/src/*.cpp` and the 3D multi-angle thermal stove simulator natively with `g++`, running unit, synthetic kitchen, Monte Carlo, 5 anonymized real-kitchen recordings (`firmware/test/recordings/`), and the 91-case multi-angle 3D simulation suite:
 
 ```bash
 python3 firmware/test/run.py
-python3 firmware/test/run.py --sim-only          # full 7-mount x 10-scenario matrix
-python3 firmware/test/run.py --asan              # run with AddressSanitizer + UBSan
+python3 firmware/test/run.py --no-sim     # unit, traces, Monte Carlo & real recordings only
+python3 firmware/test/run.py --sim-only   # 7-mount x 13-scenario 3D sim (coil/induction/gas) & dome sweep
+python3 firmware/test/run.py --asan       # AddressSanitizer + UBSan
 ```
 
-See [firmware/test/sim/README.md](firmware/test/sim/README.md) for the 3D thermal camera model, mounting presets, and scenario details.
+See [firmware/test/sim/README.md](firmware/test/sim/README.md) for the 3D thermal camera model, stovetop physics, mounting presets, and scenario details.
+
+### Real 24×32 Thermal Frame Cubes
+
+- **Download existing cubes:** `stovedetector-real-frame-cubes-v1.zip` (20,007 anonymized real MLX90640 24×32 frames across 94 min of real boiling & cooling) is attached to [GitHub Releases](../../releases).
+- **Record your own from any unit over WiFi:**
+  ```bash
+  python3 firmware/tools/record_frames.py http://stovedetector.local -o my_pot.jsonl.gz --csv my_pot.csv
+  ```
 
 ## Hardware
 
