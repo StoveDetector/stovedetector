@@ -18,6 +18,7 @@ void ThermalObserver::initState(double t, double now, double room) {
     if (room > -1e8) room_temp_c = room;
     temp = t;
     timer_start = 0.0;
+    carried_s = 0.0;
     latched = false;
     resetEstimator(t, now);
     if (t >= cfg.hot_threshold) {
@@ -62,11 +63,18 @@ void ThermalObserver::rebase(double t, double now) {
 
 void ThermalObserver::resetTimer(double now) {
     timer_start = now;
+    carried_s = 0.0;
     latched = false;
 }
 
 void ThermalObserver::restoreElapsed(double elapsed, double now, const ObserverCarryState* carry) {
-    timer_start = now - std::max(0.0, elapsed);
+    // The caller's clock may have started again from zero (a crash or watchdog
+    // reset: seconds since boot). timer_start must stay positive, because
+    // positive is what "running" means, so the part of the elapsed time that
+    // does not fit before `now` on this clock is kept in carried_s.
+    const double e = std::max(0.0, elapsed);
+    timer_start = std::max(1e-3, now - e);
+    carried_s = e - (now - timer_start);
     latched = false;
     if (carry && carry->valid) {
         s0 = carry->s0;
@@ -130,17 +138,19 @@ void ThermalObserver::update(double t, double now, double room) {
 
     if (is_hot && timer_start == 0.0) {
         timer_start = now;
+        carried_s = 0.0;
         latched = false;
         resetEstimator(t, now);
     } else if (!is_hot) {
         timer_start = 0.0;
+        carried_s = 0.0;
         latched = false;
         cooling = false;
         return;
     }
 
     if (t < cfg.hot_threshold) {
-        if (timer_start > 0.0 && !cooling && (now - timer_start) >= cfg.duration) {
+        if (timer_start > 0.0 && !cooling && elapsed(now) >= cfg.duration) {
             latched = true;
         }
         return;
@@ -171,7 +181,7 @@ void ThermalObserver::update(double t, double now, double room) {
     }
     if (source_gap_age >= cfg.smooth_tc_s && (smooth_c - slew_c) >= ramp * (1.0 - std::exp(-1.0))) {
         rebase(t, now);
-        if ((now - timer_start) >= cfg.duration) latched = true;
+        if (elapsed(now) >= cfg.duration) latched = true;
         return;
     }
 
@@ -245,7 +255,7 @@ void ThermalObserver::update(double t, double now, double room) {
         }
     }
 
-    if (timer_start > 0.0 && !cooling && (now - timer_start) >= cfg.duration) {
+    if (timer_start > 0.0 && !cooling && elapsed(now) >= cfg.duration) {
         latched = true;
     }
 }
@@ -259,7 +269,7 @@ Phase ThermalObserver::phase() const {
 
 double ThermalObserver::timerRemaining(double now) const {
     if (timer_start <= 0.0) return -1.0;
-    return std::max(0.0, cfg.duration - (now - timer_start));
+    return std::max(0.0, cfg.duration - elapsed(now));
 }
 
 ObserverTelemetry ThermalObserver::telemetry(double now) const {
@@ -270,7 +280,7 @@ ObserverTelemetry ThermalObserver::telemetry(double now) const {
     t.tau_est_s = (rate_per_s < -1e-7) ? (-1.0 / rate_per_s) : std::numeric_limits<double>::infinity();
     t.drop_from_peak_c = std::max(0.0, peak_c - smooth_c);
     t.active_heat = active_heat;
-    t.elapsed_s = (timer_start > 0.0) ? (now - timer_start) : 0.0;
+    t.elapsed_s = elapsed(now);
     t.remaining_s = timerRemaining(now);
     return t;
 }

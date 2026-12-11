@@ -78,6 +78,8 @@ public:
     ObserverCarryState carryState() const;
 
     bool isRunning() const { return timer_start > 0.0; }
+    // Seconds the countdown has run, including time carried over a reset.
+    double elapsed(double now) const { return timer_start > 0.0 ? (now - timer_start) + carried_s : 0.0; }
     bool isExpired() const { return latched; }
     Phase phase() const;
     double timerRemaining(double now) const;
@@ -87,6 +89,7 @@ public:
     double temp = 0.0;
     double room_temp_c = 22.0;
     double timer_start = 0.0;
+    double carried_s = 0.0;  // elapsed time from before a reset that does not fit on this clock
     double hot_off_time = -11.0;
     bool latched = false;
     bool cooling = false;
