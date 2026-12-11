@@ -1318,9 +1318,23 @@ int main(int argc, char** argv) {
     std::string filter_scen;
     std::string dump_preview;
     std::string summary_md;
+    auto matchesList = [](const std::string& filter, const std::string& value) -> bool {
+        if (filter.empty()) return true;
+        size_t start = 0;
+        while (start <= filter.size()) {
+            const size_t comma = filter.find(',', start);
+            const std::string tok =
+                (comma == std::string::npos) ? filter.substr(start) : filter.substr(start, comma - start);
+            if (tok == value) return true;
+            if (comma == std::string::npos) break;
+            start = comma + 1;
+        }
+        return false;
+    };
+
     bool list_only = false;
     bool quiet = false;
-    bool run_dome = true;
+    int dome_mode = 0;  // 0 = auto (run when unfiltered), 1 = force on, -1 = force off
     unsigned jobs = std::max(1u, std::thread::hardware_concurrency());
 
     for (int i = 1; i < argc; ++i) {
@@ -1329,9 +1343,9 @@ int main(int argc, char** argv) {
         } else if (std::strcmp(argv[i], "--quiet") == 0) {
             quiet = true;
         } else if (std::strcmp(argv[i], "--no-dome-sweep") == 0) {
-            run_dome = false;
+            dome_mode = -1;
         } else if (std::strcmp(argv[i], "--dome-sweep") == 0) {
-            run_dome = true;
+            dome_mode = 1;
         } else if (std::strcmp(argv[i], "--jobs") == 0 && i + 1 < argc) {
             jobs = static_cast<unsigned>(std::max(1, std::atoi(argv[++i])));
         } else if (std::strcmp(argv[i], "--camera") == 0 && i + 1 < argc) {
@@ -1384,9 +1398,9 @@ int main(int argc, char** argv) {
     };
     std::vector<WorkItem> work;
     for (const auto& sc : scenarios) {
-        if (!filter_scen.empty() && sc.name != filter_scen) continue;
+        if (!matchesList(filter_scen, sc.name)) continue;
         for (const auto& cam : all_mounts) {
-            if (!filter_cam.empty() && cam.name != filter_cam) continue;
+            if (!matchesList(filter_cam, cam.name)) continue;
             work.push_back({&sc, &cam});
         }
     }
@@ -1439,7 +1453,8 @@ int main(int argc, char** argv) {
 
     std::vector<DomeSceneSummary> dome_results;
     int dome_failed = 0;
-    if (run_dome && filter_cam.empty() && filter_scen.empty()) {
+    const bool do_dome = (dome_mode == 1) || (dome_mode == 0 && filter_cam.empty() && filter_scen.empty());
+    if (do_dome) {
         dome_results = runDomeSweep(jobs);
         for (const auto& d : dome_results) {
             if (!d.passed) dome_failed++;
