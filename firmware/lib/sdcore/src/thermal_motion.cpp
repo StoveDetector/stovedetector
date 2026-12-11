@@ -35,17 +35,17 @@ bool ThermalMotionDetector::update(const float* frame) {
         seen_ = 1;
         return false;
     }
-    float sm[kPixels];
-    for (int i = 0; i < kPixels; ++i) sm[i] = 0.5f * (frame[i] + raw_prev_[i]);
-    std::copy(frame, frame + kPixels, raw_prev_);
     if (seen_ == 1) {
-        std::copy(sm, sm + kPixels, prev_);
+        for (int i = 0; i < kPixels; ++i) {
+            prev_[i] = 0.5f * (frame[i] + raw_prev_[i]);
+            raw_prev_[i] = frame[i];
+        }
         seen_ = 2;
         return false;
     }
 
-    float delta[kPixels];
-    bool body[kPixels];
+    float* const delta = delta_buf_;
+    bool* const body = body_buf_;
     bool any_in_band = false;
     float peak_dt = 0.0f;
     int n = 0;
@@ -54,8 +54,11 @@ bool ThermalMotionDetector::update(const float* frame) {
     int transients = 0;
 
     for (int i = 0; i < kPixels; ++i) {
-        const float cur = sm[i];
+        const float raw = frame[i];
+        const float cur = 0.5f * (raw + raw_prev_[i]);
+        raw_prev_[i] = raw;
         const float prev = prev_[i];
+        prev_[i] = cur;
         const float d = cur - prev;  // float32 arithmetic, as numpy
         delta[i] = d;
         const bool in_band = (cur >= cfg_.body_min && cur <= cfg_.body_max) ||
@@ -76,7 +79,6 @@ bool ThermalMotionDetector::update(const float* frame) {
             any_in_band = true;
         }
     }
-    std::copy(sm, sm + kPixels, prev_);
 
     // A frame where more than max_pixels changed is a corrupted read, not a
     // person (see the Python): counted before the exclusion, nothing counts.

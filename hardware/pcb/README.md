@@ -3,7 +3,7 @@
 Single-board carrier for the **Seeed XIAO ESP32-S3 Plus**, **MLX90640ESF-BAA** thermal sensor, and **Murata PKLCS1212E4001-R1** piezo sounder driven by a **PAM8904EGPR** 2× charge-pump driver.
 
 - **Board size:** 23.2 × 57.7 mm, 2-layer FR-4 (1.6 mm)
-- **KiCad 9 verified:** ERC 0, DRC 0, schematic parity 0
+- **KiCad 10 verified:** ERC 0, DRC 0, schematic parity 0 (top solder mask closed over U2 TO-39 pads so the sensor seats flat without a spacer)
 - **Enclosure:** Fits `../enclosure/` (`case-base.stl` + `case-lid.stl`)
 
 ![R5 carrier PCB top render](renders/render-top.png)
@@ -28,7 +28,7 @@ Single-board carrier for the **Seeed XIAO ESP32-S3 Plus**, **MLX90640ESF-BAA** t
 
 ## Files
 
-- `kicad/` — KiCad 9 project, schematic, PCB layout, symbol library, and footprints
+- `kicad/` — KiCad 10 project, schematic, PCB layout, symbol library, and footprints
 - `manufacturing/` — JLCPCB Gerbers (`xiao-carrier-r5-gerbers.zip`), BOMs, CPLs, and [ORDER.md](manufacturing/ORDER.md)
 - `renders/` — Top and bottom board renders
 

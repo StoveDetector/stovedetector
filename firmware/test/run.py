@@ -313,19 +313,25 @@ def main():
         # 11. Real kitchen CSV recordings (anonymized real MLX90640 captures)
         rec_dir = HERE / "recordings"
         real_cases = [
-            ("boil_attended_1.csv", 65.0, 300.0, False),
-            ("boil_attended_2.csv", 65.0, 300.0, False),
+            # Real Dec-10 electric-coil boil captures (unattended >5 min intervals -> MUST alarm at 65 C)
+            ("boil_attended_1.csv", 65.0, 300.0, True),
+            ("boil_attended_2.csv", 65.0, 300.0, True),
+            # Real cooldowns -> MUST stay quiet
             ("slow_steel_cooldown.csv", 49.0, 300.0, False),
             ("hot_cooldown_spurious.csv", 65.0, 300.0, False),
+            # Real induction rewarm creep -> MUST alarm
             ("induction_rewarm_creep.csv", 49.0, 300.0, True),
         ]
         for fname, hot_c, dur_s, expect_alarm in real_cases:
             cmds_rec = []
             first = True
+            max_seen = -1e9
             with (rec_dir / fname).open() as f:
                 for row in csv.DictReader(f):
                     now = 1000.0 + float(row["t_s"])
                     temp = float(row["max_temp_c"])
+                    if temp > max_seen:
+                        max_seen = temp
                     mot = int(row["motion"])
                     if first:
                         cmds_rec.append(f"init {temp:.4f} {now:.4f}")
@@ -333,6 +339,7 @@ def main():
                     cmds_rec.append(f"upd {temp:.4f} {now:.4f}")
                     if mot:
                         cmds_rec.append(f"reset {now:.4f}")
+            assert max_seen >= hot_c, f"Real trace {fname} never exceeded hot_c={hot_c} (max={max_seen:.1f}C)"
             alarm_r, _, _ = run_cpp(exe, cmds_rec, hot=hot_c, dur=dur_s)
             if expect_alarm:
                 assert alarm_r is not None, f"Real trace {fname} failed to alarm"

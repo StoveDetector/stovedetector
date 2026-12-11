@@ -50,6 +50,10 @@ private:
     float prev_[kPixels];
     float prev_delta_[kPixels]; // previous smoothed per-pixel delta for sign-reversal flutter
     float flutter_[kPixels];    // EMA of back-to-back sign-reversal magnitude (°C)
+    // Scratch buffers kept in the object (static BSS on ESP32) so update() puts
+    // zero frame-sized arrays on the safety task's stack.
+    float delta_buf_[kPixels];
+    bool body_buf_[kPixels];
     // Ring buffer of recent centroids (deque(maxlen=history)).
     double hist_r_[16], hist_c_[16];
     int hist_len_ = 0;
