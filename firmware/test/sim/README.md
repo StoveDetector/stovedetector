@@ -55,7 +55,7 @@ Right-handed kitchen coordinates in meters:
 
 ## Hemisphere Dome Coverage Sweep
 
-In addition to the 91 scenario × mount cases, `sim_suite` automatically runs a 72-point hemisphere dome sweep (`R = 0.96 m`, elevations `20°, 32°, 45°, 58°, 72°, 85°` × 12 azimuths, clamped in front of the `y = 0.32 m` backsplash wall) across 5 scenes covering **Coil**, **Induction**, **Gas**, **Tall Pot Occlusion**, and **Polished Stainless Steel** to verify overhead visibility and low-angle occlusion/emissivity behavior across the full dome.
+In addition to the 91 scenario × mount cases, `sim_suite` automatically runs a 31-point equal-solid-angle (cosine-weighted) hemisphere dome sweep (`R = 0.96 m`, `{20°: 12, 35°: 8, 52°: 6, 70°: 4, 88°: 1}` azimuths — dense near the horizon where occlusion/parallax vary rapidly and sparse near the zenith where FOV barely changes, clamped in front of the `y = 0.32 m` backsplash wall) across 5 scenes covering **Coil**, **Induction**, **Gas**, **Tall Pot Occlusion**, and **Polished Stainless Steel**.
 
 ## Running & CI/CD Integration
 
