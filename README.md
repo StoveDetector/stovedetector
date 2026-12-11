@@ -2,6 +2,8 @@
 
 An open-source, thermal-camera unattended-stove alarm built on a **Seeed XIAO ESP32-S3** and an **MLX90640 32×24 IR sensor** (~$55 BOM).
 
+> **Prefer a ready-to-mount unit?** Pre-assembled, FCC-tested units (with an ETL-listed 5 ft USB-C power adapter, adhesive ball mount, cord clips, and optional SMS/voice/WhatsApp alerts with family sharing — no subscription) are available at **[stovedetector.com/buy](https://stovedetector.com/buy)**.
+
 - **Works 100% offline** — dedicated Core 1 safety task (`4 Hz`, hardware watchdog, local piezo alarm, RTC countdown preservation across reboots).
 - **Control-systems cooling observer (`sd::ThermalObserver`)** — estimates Newton's cooling time constant $\tau$ in log excess temperature with O(1) shift-invariant recursive least squares, cleanly distinguishing passive cooling from steady simmering, electric coil cycling, and turned-down-not-off burners.
 - **2-tap Nyquist motion notch (`sd::ThermalMotionDetector`)** — averages consecutive frames (`0.5 * (x[n] + x[n-1])`) before computing motion deltas, placing an exact spectral null at $f_s/2$ to cancel MLX90640 alternating chessboard sub-page flicker and halve cold-pixel ΔT noise while keeping slow human motion intact.
@@ -155,6 +157,8 @@ See [firmware/test/sim/README.md](firmware/test/sim/README.md) for the 3D therma
 ## Hardware
 
 Full R5 PCB files (KiCad 9 + JLCPCB BOM/CPL/Gerbers) and 3D-printable enclosure STLs/STEPs live under [hardware/](hardware/README.md).
+
+If you would rather not solder or 3D-print one, assembled units built on this same R5 hardware and safety core are available at [stovedetector.com/buy](https://stovedetector.com/buy).
 
 ## Safety Disclaimer
 
