@@ -3,6 +3,7 @@
 #include <cassert>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 
 #include "flagged_pixels.h"
 #include "frame.h"
@@ -112,10 +113,89 @@ static void testFlaggedPixels() {
     std::printf("PASS FlaggedPixels factory bad-pixel interpolation\n");
 }
 
+static void testObserverInvariants() {
+    // 1. Liveness: any steady heat >= hot_threshold alarms on deadline without motion.
+    for (double steady : {65.0, 70.0, 90.0, 150.0, 260.0, 450.0}) {
+        sd::ThermalObserver obs;
+        obs.initState(steady, 100.0);
+        double prev_elapsed = 0.0;
+        for (int k = 1; k <= 1600; ++k) {
+            const double t = 100.0 + k * 0.25;
+            obs.update(steady, t);
+            const auto tel = obs.telemetry(t);
+            // 2. Monotonic elapsed clock while hot with no motion.
+            assert(tel.elapsed_s >= prev_elapsed - 1e-9);
+            prev_elapsed = tel.elapsed_s;
+        }
+        assert(obs.isExpired() && obs.phase() == sd::Phase::Alarm);
+    }
+
+    // 3. Liveness under periodic heating cycles (coil / smooth-top / simmer oscillation):
+    //    never stays indefinitely held in Cooling.
+    for (double period : {20.0, 45.0, 90.0, 150.0}) {
+        for (double amp : {2.0, 8.0, 25.0}) {
+            sd::ThermalObserver obs;
+            obs.initState(140.0, 100.0);
+            bool alarmed = false;
+            const int steps = static_cast<int>((300.0 + period + 60.0) * 4.0) + 4;
+            for (int k = 1; k <= steps; ++k) {
+                const double dt_s = k * 0.25;
+                const double temp = 140.0 + amp * std::sin(2.0 * 3.14159265358979323846 * dt_s / period);
+                obs.update(temp, 100.0 + dt_s);
+                if (obs.isExpired()) alarmed = true;
+            }
+            assert(alarmed);
+        }
+    }
+
+    // 4. Cold safety: below hot_threshold for > hot_off_delay clears any alarm to Idle.
+    {
+        sd::ThermalObserver obs;
+        obs.initState(150.0, 100.0);
+        for (int k = 1; k <= 1300; ++k) obs.update(150.0, 100.0 + k * 0.25);
+        assert(obs.isExpired());
+        for (int k = 1; k <= 60; ++k) obs.update(40.0, 425.0 + k * 0.25);
+        assert(obs.phase() == sd::Phase::Idle && !obs.isRunning() && !obs.isExpired());
+    }
+
+    // 5. Numerical & adversarial robustness: NaN, +/-Inf, extreme temps, dt=0, huge jumps,
+    //    corrupted RTC carry — never produces NaN state or negative s0/s2.
+    {
+        sd::ThermalObserver obs;
+        obs.initState(120.0, 100.0);
+        const double nan_v = std::numeric_limits<double>::quiet_NaN();
+        const double inf_v = std::numeric_limits<double>::infinity();
+        const double vals[] = {nan_v, inf_v, -inf_v, -273.0, 0.0, 22.0, 64.99, 65.0, 180.0, 1500.0};
+        double now = 100.0;
+        for (int i = 0; i < 2000; ++i) {
+            const double dt = (i % 7 == 0) ? 0.0 : (i % 19 == 0) ? 1e-6 : (i % 97 == 0) ? 3600.0 : 0.25;
+            now += dt;
+            obs.update(vals[i % 10], now, (i % 13 == 0) ? nan_v : 22.0);
+            if (i % 53 == 0) obs.rebase(vals[(i + 3) % 10], now);
+            if (i % 89 == 0) {
+                sd::ObserverCarryState bad{};
+                bad.valid = 1;
+                bad.s0 = nan_v;
+                bad.s2 = -5.0;
+                obs.restoreElapsed(120.0, now, &bad);
+            }
+            const auto tel = obs.telemetry(now);
+            assert(std::isfinite(obs.s0) && obs.s0 >= 0.0);
+            assert(std::isfinite(obs.s2) && obs.s2 >= 0.0);
+            assert(std::isfinite(obs.smooth_c));
+            assert(std::isfinite(tel.excess_c));
+            assert(std::isfinite(tel.elapsed_s) && tel.elapsed_s >= 0.0);
+            assert(std::isfinite(tel.remaining_s));
+        }
+    }
+    std::printf("PASS ThermalObserver formal invariants (liveness, monotonicity, cold-clear, NaN/adversarial)\n");
+}
+
 int main() {
     testSanitizeAndMaskGuard();
     testHandCoverGesture();
     testThermalMotion();
     testFlaggedPixels();
+    testObserverInvariants();
     return 0;
 }

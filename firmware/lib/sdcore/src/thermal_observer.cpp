@@ -15,7 +15,8 @@ double ThermalObserver::logExcess(double t) const {
 }
 
 void ThermalObserver::initState(double t, double now, double room) {
-    if (room > -1e8) room_temp_c = room;
+    if (!std::isfinite(t) || !std::isfinite(now)) return;
+    if (std::isfinite(room) && room > -1e8) room_temp_c = room;
     temp = t;
     timer_start = 0.0;
     latched = false;
@@ -56,6 +57,7 @@ bool ThermalObserver::computeHot(double now) {
 }
 
 void ThermalObserver::rebase(double t, double now) {
+    if (!std::isfinite(t) || !std::isfinite(now)) return;
     temp = t;
     resetEstimator(t, now);
 }
@@ -66,9 +68,18 @@ void ThermalObserver::resetTimer(double now) {
 }
 
 void ThermalObserver::restoreElapsed(double elapsed, double now, const ObserverCarryState* carry) {
+    if (!std::isfinite(elapsed) || !std::isfinite(now)) return;
     timer_start = now - std::max(0.0, elapsed);
     latched = false;
-    if (carry && carry->valid) {
+    const bool carry_ok = carry && carry->valid &&
+        std::isfinite(carry->s0) && carry->s0 >= 0.0 &&
+        std::isfinite(carry->s1) &&
+        std::isfinite(carry->s2) && carry->s2 >= 0.0 &&
+        std::isfinite(carry->sy) && std::isfinite(carry->ssy) &&
+        std::isfinite(carry->smooth_c) && std::isfinite(carry->slew_c) &&
+        std::isfinite(carry->peak_c) && std::isfinite(carry->cycle_extreme) &&
+        std::isfinite(carry->source_gap_age);
+    if (carry_ok) {
         s0 = carry->s0;
         s1 = carry->s1;
         s2 = carry->s2;
@@ -124,7 +135,8 @@ void ThermalObserver::solveRls() {
 }
 
 void ThermalObserver::update(double t, double now, double room) {
-    if (room > -1e8) room_temp_c = room;
+    if (!std::isfinite(t) || !std::isfinite(now)) return;
+    if (std::isfinite(room) && room > -1e8) room_temp_c = room;
     temp = t;
     const bool is_hot = computeHot(now);
 
