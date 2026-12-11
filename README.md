@@ -27,7 +27,8 @@ An open-source, thermal-camera unattended-stove alarm built on a **Seeed XIAO ES
 │   │   ├── safety.*           # Core 1 safety task + RTC reboot carry
 │   │   ├── web.*              # Core 0 WiFi portal, thermal UI & webhooks
 │   │   └── main.cpp           # Entry point
-│   └── test/                  # Native C++11 test suite (g++ -Wall -Wextra -Werror)
+│   └── test/                  # Native C++17 test suite (g++ -Wall -Wextra -Werror)
+│       └── sim/               # 3D multi-angle thermal stove & MLX90640 camera simulator
 ├── hardware/
 │   ├── pcb/                   # XIAO Carrier R5 (KiCad 9 + JLCPCB manufacturing pack)
 │   └── enclosure/             # 3D-printable V1 R5 case + ball-socket mount (STL/STEP)
@@ -117,12 +118,16 @@ esptool.py --chip esp32s3 write_flash 0x0 stovedetector-r5-merged.bin
 
 ## Running the C++ Safety Tests
 
-No ESP32 hardware required — compiles `firmware/lib/sdcore/src/*.cpp` natively with `g++` and runs unit, synthetic kitchen, Monte Carlo, and 5 anonymized real-kitchen recordings (`firmware/test/recordings/`):
+No ESP32 hardware required — compiles `firmware/lib/sdcore/src/*.cpp` and the 3D multi-angle thermal stove simulator natively with `g++`, running unit, synthetic kitchen, Monte Carlo, 5 anonymized real-kitchen recordings (`firmware/test/recordings/`), and the 91-case multi-angle 3D simulation suite:
 
 ```bash
 python3 firmware/test/run.py
-python3 firmware/test/run.py --asan   # AddressSanitizer + UBSan
+python3 firmware/test/run.py --no-sim     # unit, traces, Monte Carlo & real recordings only
+python3 firmware/test/run.py --sim-only   # 7-mount x 13-scenario 3D sim (coil/induction/gas) & dome sweep
+python3 firmware/test/run.py --asan       # AddressSanitizer + UBSan
 ```
+
+See [firmware/test/sim/README.md](firmware/test/sim/README.md) for the 3D thermal camera model, stovetop physics, mounting presets, and scenario details.
 
 ### Real 24×32 Thermal Frame Cubes
 
