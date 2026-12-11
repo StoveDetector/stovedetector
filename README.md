@@ -4,6 +4,7 @@ An open-source, thermal-camera unattended-stove alarm built on a **Seeed XIAO ES
 
 - **Works 100% offline** — dedicated Core 1 safety task (`4 Hz`, hardware watchdog, local piezo alarm, RTC countdown preservation across reboots).
 - **Control-systems cooling observer (`sd::ThermalObserver`)** — estimates Newton's cooling time constant $\tau$ in log excess temperature with O(1) shift-invariant recursive least squares, cleanly distinguishing passive cooling from steady simmering, electric coil cycling, and turned-down-not-off burners.
+- **2-tap Nyquist motion notch (`sd::ThermalMotionDetector`)** — averages consecutive frames (`0.5 * (x[n] + x[n-1])`) before computing motion deltas, placing an exact spectral null at $f_s/2$ to cancel MLX90640 alternating chessboard sub-page flicker and halve cold-pixel ΔT noise while keeping slow human motion intact.
 - **No cloud required** — optional WiFi setup portal (`StoveDetector-XXXX`), embedded live 32×24 thermal web dashboard (`http://stovedetector.local`), and optional HTTP/HTTPS webhook notifications (Home Assistant, ntfy.sh, Pushover, Discord, Slack, or custom endpoint).
 - **Hand-over-sensor snooze** — hold a hand over the lens (`+15 min` per 3 s hold, up to 60 min); double-tap to unsnooze.
 - **Open-source R5 hardware** — KiCad 9 schematic & PCB, ready-to-order JLCPCB Gerbers/BOM/CPL, and 3D-printable PETG snap-fit enclosure with ball-socket mount.
@@ -114,7 +115,21 @@ esptool.py --chip esp32s3 write_flash 0x0 stovedetector-r5-merged.bin
 
 ## How the Safety Algorithm Works
 
-`sd::ThermalObserver` models the cooktop as a first-order thermal RC plant in log excess temperature $y(t) = \ln(\max(T - T_{\text{room}},\, 5\text{ °C}))$, where passive Newton cooling is a straight line with slope $-1/\tau$. See [docs/thermal-observer-design.md](docs/thermal-observer-design.md) for the full derivation, debuggable telemetry fields, and benchmark results across 20 cooling traces, electric coil cycling, turned-down burners, and 50 Monte Carlo noise seeds.
+```mermaid
+flowchart LR
+  Sensor["MLX90640 32x24 IR (4 Hz)"] --> Sanitize["sanitizeFrame (spike & bad-px fix)"]
+  Sanitize --> Mask["MaskGuard (200 C scorching override)"]
+  Sanitize --> Notch["2-tap Nyquist Notch [0.5, 0.5]"]
+  Sanitize --> Hand["HandCover (3 s hold snooze / 2x tap clear)"]
+  Mask --> Obs["ThermalObserver (EW-RLS in ln(T - T_room))"]
+  Notch --> Motion["ThermalMotionDetector (30-42 C body centroid)"]
+  Motion -- "human present" --> Obs
+  Obs -- "alarm & not snoozed" --> Piezo["Core 1 Piezo Alarm + RTC Carry"]
+  Hand --> Piezo
+  Obs -. "atomic snapshot" .-> Web["Core 0 WiFi UI & Webhooks (optional)"]
+```
+
+`sd::ThermalObserver` models the cooktop as a first-order thermal RC plant in log excess temperature $y(t) = \ln(\max(T - T_{\text{room}},\, 5\text{ °C}))$, where passive Newton cooling is a straight line with slope $-1/\tau$. See [docs/thermal-observer-design.md](docs/thermal-observer-design.md) for the state machine, mathematical derivation, Nyquist notch filter details, debuggable telemetry fields, and benchmark results.
 
 ## Running the C++ Safety Tests
 
