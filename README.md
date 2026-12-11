@@ -117,11 +117,20 @@ esptool.py --chip esp32s3 write_flash 0x0 stovedetector-r5-merged.bin
 
 ## Running the C++ Safety Tests
 
-No ESP32 hardware required — compiles `firmware/lib/sdcore/src/*.cpp` natively with `g++`:
+No ESP32 hardware required — compiles `firmware/lib/sdcore/src/*.cpp` natively with `g++` and runs unit, synthetic kitchen, Monte Carlo, and 5 anonymized real-kitchen recordings (`firmware/test/recordings/`):
 
 ```bash
 python3 firmware/test/run.py
+python3 firmware/test/run.py --asan   # AddressSanitizer + UBSan
 ```
+
+### Real 24×32 Thermal Frame Cubes
+
+- **Download existing cubes:** `stovedetector-real-frame-cubes-v1.zip` (20,007 anonymized real MLX90640 24×32 frames across 94 min of real boiling & cooling) is attached to [GitHub Releases](../../releases).
+- **Record your own from any unit over WiFi:**
+  ```bash
+  python3 firmware/tools/record_frames.py http://stovedetector.local -o my_pot.jsonl.gz --csv my_pot.csv
+  ```
 
 ## Hardware
 

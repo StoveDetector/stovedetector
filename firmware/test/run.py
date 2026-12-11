@@ -18,6 +18,7 @@ and verifies:
   - 50-seed Monte Carlo noise robustness at tau = 8000 s (in compiled C++)
 """
 
+import csv
 import math
 import random
 import subprocess
@@ -248,7 +249,37 @@ def main():
         assert alarm_n is not None and 299.0 <= alarm_n * 0.25 <= 360.0, f"Noisy burner alarm out of bounds: {alarm_n}"
         print(f"PASS high-noise (1.5C sigma) steady burner alarmed at {alarm_n * 0.25:.1f}s")
 
-        # 11. 50-seed Monte Carlo noise robustness at tau = 8000 s
+        # 11. Real kitchen CSV recordings (anonymized real MLX90640 captures)
+        rec_dir = HERE / "recordings"
+        real_cases = [
+            ("boil_attended_1.csv", 65.0, 300.0, False),
+            ("boil_attended_2.csv", 65.0, 300.0, False),
+            ("slow_steel_cooldown.csv", 49.0, 300.0, False),
+            ("hot_cooldown_spurious.csv", 65.0, 300.0, False),
+            ("induction_rewarm_creep.csv", 49.0, 300.0, True),
+        ]
+        for fname, hot_c, dur_s, expect_alarm in real_cases:
+            cmds_rec = []
+            first = True
+            with (rec_dir / fname).open() as f:
+                for row in csv.DictReader(f):
+                    now = 1000.0 + float(row["t_s"])
+                    temp = float(row["max_temp_c"])
+                    mot = int(row["motion"])
+                    if first:
+                        cmds_rec.append(f"init {temp:.4f} {now:.4f}")
+                        first = False
+                    cmds_rec.append(f"upd {temp:.4f} {now:.4f}")
+                    if mot:
+                        cmds_rec.append(f"reset {now:.4f}")
+            alarm_r, _, _ = run_cpp(exe, cmds_rec, hot=hot_c, dur=dur_s)
+            if expect_alarm:
+                assert alarm_r is not None, f"Real trace {fname} failed to alarm"
+            else:
+                assert alarm_r is None, f"Real trace {fname} false-alarmed at step {alarm_r}"
+        print(f"PASS {len(real_cases)}/{len(real_cases)} real kitchen recordings (boils, slow cooldowns, rewarm)")
+
+        # 12. 50-seed Monte Carlo noise robustness at tau = 8000 s
         shape = (0.2857, 0.7143, 1.0, 0.7143, 0.2857, 0.0)
         a = math.exp(-0.25 / 5.0)
         dstart = 600.0 + max(450.0, 8000.0 * 0.12 + 330.0)
