@@ -2,20 +2,100 @@ name: CI
 
 on:
   push:
-    branches: [main, open-source]
+    branches: [main]
   pull_request:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  native-tests:
+  safety-tests:
+    name: C++11 Safety Tests (g++ + ASan/UBSan)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
-      - name: Run C++11 sdcore safety verification suite
+          python-version: '3.12'
+      - name: Run C++11 sdcore safety suite (-Wall -Wextra -Werror)
         run: python3 firmware/test/run.py
+      - name: Run C++11 sdcore suite under AddressSanitizer & UBSan
+        run: python3 firmware/test/run.py --asan
+
+  firmware-build:
+    name: ESP32-S3 Firmware Build (PlatformIO)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Cache PlatformIO toolchains & libraries
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio
+            firmware/.pio/libdeps
+          key: pio-${{ runner.os }}-${{ hashFiles('firmware/platformio.ini') }}
+          restore-keys: |
+            pio-${{ runner.os }}-
+      - name: Install PlatformIO
+        run: pip install --quiet platformio
+      - name: Build R5 (Seeed XIAO ESP32-S3) & DevKitC targets
+        working-directory: firmware
+        run: |
+          pio run -e esp32s3 | tee /tmp/build-esp32s3.log
+          pio run -e devkitc | tee /tmp/build-devkitc.log
+          {
+            echo "### ESP32-S3 Firmware Size"
+            echo '```text'
+            grep -E '^(RAM|Flash):' /tmp/build-esp32s3.log || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload R5 firmware binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: stovedetector-r5-firmware
+          path: |
+            firmware/.pio/build/esp32s3/firmware.bin
+            firmware/.pio/build/esp32s3/partitions.bin
+            firmware/.pio/build/esp32s3/bootloader.bin
+
+  hardware-check:
+    name: Hardware Pack Integrity
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate R5 Gerbers, BOM/CPL CSVs, and enclosure STLs
+        run: |
+          python3 - <<'EOF'
+          import csv, zipfile
+          from pathlib import Path
+
+          # Verify Gerber zip
+          gz = Path("hardware/pcb/manufacturing/xiao-carrier-r5-gerbers.zip")
+          with zipfile.ZipFile(gz) as zf:
+              names = zf.namelist()
+              assert any(n.endswith(".gbr") for n in names), "Missing .gbr files in zip"
+              assert any(n.endswith(".drl") for n in names), "Missing .drl drill file in zip"
+          print(f"OK gerbers zip ({len(names)} files)")
+
+          # Verify JLCPCB BOM & CPL CSVs
+          for p in Path("hardware/pcb/manufacturing").glob("*.csv"):
+              rows = list(csv.reader(p.open()))
+              assert len(rows) >= 2, f"{p} has fewer than 2 rows"
+          print("OK manufacturing CSVs")
+
+          # Verify binary STLs
+          for stl in ("case-base.stl", "case-lid.stl", "socket-base.stl", "ball-pad.stl"):
+              p = Path("hardware/enclosure") / stl
+              assert p.exists() and p.stat().st_size > 1000, f"Invalid STL: {p}"
+          print("OK enclosure STLs")
+          EOF

@@ -1,0 +1,71 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Verify, Build & Publish GitHub Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Gate — run full C++11 safety suite + ASan/UBSan
+        run: |
+          python3 firmware/test/run.py
+          python3 firmware/test/run.py --asan
+
+      - name: Cache PlatformIO
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio
+            firmware/.pio/libdeps
+          key: pio-${{ runner.os }}-${{ hashFiles('firmware/platformio.ini') }}
+          restore-keys: |
+            pio-${{ runner.os }}-
+
+      - name: Install PlatformIO & esptool
+        run: pip install --quiet platformio esptool
+
+      - name: Build R5 & DevKitC firmware
+        working-directory: firmware
+        run: |
+          pio run -e esp32s3
+          pio run -e devkitc
+
+      - name: Package merged 1-click flashable binaries & hardware release assets
+        run: |
+          mkdir -p dist
+          BOOT_APP0=$(find ~/.platformio/packages/framework-arduinoespressif32 -name boot_app0.bin | head -n 1)
+          for ENV in esp32s3 devkitc; do
+            LABEL=$([ "$ENV" = "esp32s3" ] && echo "r5" || echo "devkitc")
+            BDIR="firmware/.pio/build/$ENV"
+            cp "$BDIR/firmware.bin" "dist/stovedetector-${LABEL}-app.bin"
+            python3 -m esptool --chip esp32s3 merge_bin \
+              -o "dist/stovedetector-${LABEL}-merged.bin" \
+              --flash_mode dio --flash_size 8MB \
+              0x0 "$BDIR/bootloader.bin" \
+              0x8000 "$BDIR/partitions.bin" \
+              0xe000 "$BOOT_APP0" \
+              0x10000 "$BDIR/firmware.bin"
+          done
+          cp hardware/pcb/manufacturing/xiao-carrier-r5-gerbers.zip dist/
+          (cd hardware/enclosure && zip -q ../../dist/stovedetector-r5-enclosure-stl.zip case-base.stl case-lid.stl socket-base.stl ball-pad.stl)
+          (cd dist && sha256sum * > SHA256SUMS.txt)
+          ls -lh dist/
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: dist/*

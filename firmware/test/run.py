@@ -30,10 +30,12 @@ sys.path.insert(0, str(HERE))
 from cooling_traces import cooling_trace  # noqa: E402
 
 
-def compile_binaries(tmp: Path) -> tuple[Path, Path]:
+def compile_binaries(tmp: Path, asan: bool = False) -> tuple[Path, Path]:
     obs_exe = tmp / "observer_cli"
     unit_exe = tmp / "sdcore_unit"
     common = ["g++", "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", f"-I{SDCORE}"]
+    if asan:
+        common += ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
     subprocess.run(
         common + [str(HERE / "observer_cli.cpp"), str(SDCORE / "thermal_observer.cpp"), "-o", str(obs_exe)],
         check=True,
@@ -90,8 +92,9 @@ def run_cpp(exe: Path, cmds: list[str], hot: float = 80.0, dur: float = 300.0):
 
 
 def main():
+    asan = "--asan" in sys.argv[1:]
     with tempfile.TemporaryDirectory() as td:
-        exe, unit_exe = compile_binaries(Path(td))
+        exe, unit_exe = compile_binaries(Path(td), asan=asan)
         subprocess.run([str(unit_exe)], check=True)
 
         # 1. All 20 R3 cooling-to-cold traces
