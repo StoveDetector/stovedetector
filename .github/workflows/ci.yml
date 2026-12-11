@@ -22,10 +22,38 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Run C++11 sdcore safety suite (-Wall -Wextra -Werror)
-        run: python3 firmware/test/run.py
-      - name: Run C++11 sdcore suite under AddressSanitizer & UBSan
-        run: python3 firmware/test/run.py --asan
+      - name: Run C++11 sdcore unit & trace suite (-Wall -Wextra -Werror)
+        run: python3 firmware/test/run.py --no-sim
+      - name: Run C++11 sdcore unit & trace suite under AddressSanitizer & UBSan
+        run: python3 firmware/test/run.py --no-sim --asan
+
+  thermal-simulation:
+    name: 3D Multi-Angle Thermal Simulation (g++ + ASan/UBSan)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run 91-case multi-angle 3D simulation (coil/induction/gas) & dome sweep
+        run: |
+          python3 firmware/test/run.py --sim-only -- \
+            --summary-md /tmp/sim-summary.md \
+            --dump-preview /tmp/sim-report.json
+          cat /tmp/sim-summary.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Run 3D thermal simulation suite under AddressSanitizer & UBSan
+        run: python3 firmware/test/run.py --sim-only --asan -- --quiet
+      - name: Upload 3D simulation report & thermal frame snapshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stovedetector-3d-sim-report
+          path: |
+            /tmp/sim-report.json
+            /tmp/sim-summary.md
+          retention-days: 14
+          if-no-files-found: ignore
 
   firmware-build:
     name: ESP32-S3 Firmware Build (PlatformIO)
