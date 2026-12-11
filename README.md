@@ -65,9 +65,9 @@ Using an ESP32-S3-DevKitC-1 instead? Flash with `pio run -e devkitc -t upload` (
 2. Open **`http://stovedetector.local`** (or the IP printed on serial) to view the live thermal heatmap, real-time `ThermalObserver` telemetry (`excess_c`, `tau_est_s`, `active_heat`, `remaining_s`), snooze controls, and settings.
 3. Hold the **BOOT** button for 5 seconds at any time to reopen the WiFi setup portal.
 
-### 4. Optional Webhook Alerts
+### 4. Optional Webhook Alerts (Home Assistant / ntfy.sh / Custom)
 
-Paste any `http://` or `https://` URL into **Webhook URL** in the web dashboard (e.g., Home Assistant webhook or `https://ntfy.sh/your-topic`). On `alarm` and `cleared` transitions, StoveDetector sends a JSON `POST`:
+Paste any `http://` or `https://` URL into **Webhook URL** in the web dashboard. On `alarm` and `cleared` transitions, StoveDetector sends a JSON `POST`:
 
 ```json
 {
@@ -80,6 +80,35 @@ Paste any `http://` or `https://` URL into **Webhook URL** in the web dashboard 
   "elapsed_s": 300.2,
   "remaining_s": 0.0
 }
+```
+
+**Fastest phone push (`ntfy.sh`):** Install the [ntfy](https://ntfy.sh) app, pick a private topic, and paste `https://ntfy.sh/your-private-topic` into **Webhook URL**.
+
+**Home Assistant automation (`automations.yaml`):**
+
+```yaml
+alias: StoveDetector Alert
+trigger:
+  - platform: webhook
+    webhook_id: stovedetector_alert
+    local_only: true
+action:
+  - service: notify.mobile_app_your_phone
+    data:
+      title: "{{ 'Stove Alarm!' if trigger.json.event == 'alarm' else 'Stove Cleared' }}"
+      message: >
+        {{ trigger.json.device }}: {{ trigger.json.max_temp_c | round(0) }}°C
+        ({{ trigger.json.phase }}, {{ trigger.json.elapsed_s | round(0) }}s elapsed)
+```
+
+Then set **Webhook URL** on the device to `http://homeassistant.local:8123/api/webhook/stovedetector_alert` and click **Test Webhook**.
+
+### 5. Pre-Built Releases (No PlatformIO Required)
+
+Download `stovedetector-r5-merged.bin` from [GitHub Releases](../../releases) and flash directly at offset `0x0`:
+
+```bash
+esptool.py --chip esp32s3 write_flash 0x0 stovedetector-r5-merged.bin
 ```
 
 ## How the Safety Algorithm Works
