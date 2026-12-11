@@ -213,6 +213,25 @@ def main():
         assert alarm is not None and 299.0 <= alarm * 0.25 <= 302.0
         print("PASS pan-cover + crash/WDT reboot with RTC carry alarmed on exact deadline")
 
+        # 5b. The same reboot on a clock that starts again from zero, as the
+        # unit's own clock does (seconds since boot). The elapsed time is
+        # longer than the new uptime; the countdown must carry on, through a
+        # second reset too, and alarm on the original deadline.
+        for resets in ((200,), (120, 240)):
+            cmds = ["init 160.0 1000.0"]
+            base = 1000.0  # clock value at s = 0 on the current boot
+            for k in range(1, 360 * 4):
+                s = k * 0.25
+                temp = 160.0 if s < 20.0 else 100.0 + 0.04 * (s - 20.0)
+                if any(k == r * 4 for r in resets):
+                    cmds.append(f"save {base + s:.6f}")
+                    base = 0.5 - s  # the new boot: this frame is 0.5 s after it
+                    cmds.append(f"reboot {temp:.6f} {base + s:.6f}")
+                cmds.append(f"upd {temp:.6f} {base + s:.6f}")
+            alarm, _, _ = run_cpp(exe, cmds)
+            assert alarm is not None and 298.0 <= alarm * 0.25 <= 302.0, (resets, alarm)
+        print("PASS reboot with the clock restarting from zero (one and two resets) alarmed on the original deadline")
+
         # 6. Brief 2s lid cover
         cmds = ["init 150.0 1000.0"]
         for k in range(1, 320 * 4):

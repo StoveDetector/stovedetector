@@ -60,7 +60,7 @@ void saveRtcCarry(const sd::ThermalObserver& obs, double now) {
         return;
     }
     rtc_carry.magic = kRtcMagic;
-    rtc_carry.elapsed_s = now - obs.timer_start;
+    rtc_carry.elapsed_s = obs.elapsed(now);
     rtc_carry.carry = obs.carryState();
     rtc_carry.checksum = fnv1a(&rtc_carry, sizeof(RtcCarry) - sizeof(uint32_t));
 }

@@ -1,7 +1,7 @@
 // StoveDetector — R5 hardware pinout and build-wide constants.
 #pragma once
 
-#define SD_FW_VERSION "1.0.0-oss"
+#define SD_FW_VERSION "1.0.1-oss"
 
 // ---- Wiring -----------------------------------------------------------------
 // Default target: Seeed XIAO ESP32-S3 (StoveDetector Carrier R5).

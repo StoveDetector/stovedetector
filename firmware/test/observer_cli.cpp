@@ -37,7 +37,7 @@ int main() {
             obs.rebase(a, b);
         } else if (std::strcmp(cmd, "save") == 0 && n >= 2) {
             saved = obs.carryState();
-            saved_elapsed = obs.isRunning() ? (a - obs.timer_start) : 0.0;
+            saved_elapsed = obs.elapsed(a);
             has_saved = true;
         } else if (std::strcmp(cmd, "telem") == 0 && n >= 2) {
             const sd::ObserverTelemetry t = obs.telemetry(a);
