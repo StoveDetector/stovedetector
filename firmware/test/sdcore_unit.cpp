@@ -81,7 +81,19 @@ static void testThermalMotion() {
         if (det.update(f)) detected = true;
     }
     assert(detected);
-    std::printf("PASS ThermalMotionDetector body tracking & hot-pixel exclusion\n");
+
+    // Alternating Nyquist sub-page checkerboard flicker (+2.0 / -2.0 C every
+    // frame -> 4.0 C raw delta > 2.5 C threshold) must be completely cancelled
+    // by the 2-tap [0.5, 0.5] Nyquist notch.
+    sd::ThermalMotionDetector nyq;
+    for (int step = 0; step < 20; ++step) {
+        fillFrame(f, 22.0f);
+        const float sign = (step % 2 == 0) ? 2.0f : -2.0f;
+        for (int r = 4; r < 10; ++r)
+            for (int c = 4; c < 10; ++c) f[r * sd::kCols + c] = 22.0f + (((r + c) % 2 == 0) ? sign : -sign);
+        assert(!nyq.update(f));
+    }
+    std::printf("PASS ThermalMotionDetector body tracking, hot-pixel exclusion & Nyquist notch\n");
 }
 
 static void testFlaggedPixels() {

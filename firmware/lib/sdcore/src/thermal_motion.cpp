@@ -25,9 +25,20 @@ void ThermalMotionDetector::pushHistory(double r, double c) {
 }
 
 bool ThermalMotionDetector::update(const float* frame) {
-    if (!has_prev_) {
-        std::copy(frame, frame + kPixels, prev_);
-        has_prev_ = true;
+    // 2-tap Nyquist notch [0.5, 0.5]: places an exact zero at fs/2 (cancelling
+    // MLX90640 alternating chessboard sub-page flicker and cutting cold-pixel
+    // delta noise by ~50%) while passing slow human motion (< 0.4 Hz) intact.
+    if (seen_ == 0) {
+        std::copy(frame, frame + kPixels, raw_prev_);
+        seen_ = 1;
+        return false;
+    }
+    float sm[kPixels];
+    for (int i = 0; i < kPixels; ++i) sm[i] = 0.5f * (frame[i] + raw_prev_[i]);
+    std::copy(frame, frame + kPixels, raw_prev_);
+    if (seen_ == 1) {
+        std::copy(sm, sm + kPixels, prev_);
+        seen_ = 2;
         return false;
     }
 
@@ -40,7 +51,7 @@ bool ThermalMotionDetector::update(const float* frame) {
     int transients = 0;
 
     for (int i = 0; i < kPixels; ++i) {
-        const float cur = frame[i];
+        const float cur = sm[i];
         const float prev = prev_[i];
         const float d = cur - prev;  // float32 arithmetic, as numpy
         delta[i] = d;
@@ -63,7 +74,7 @@ bool ThermalMotionDetector::update(const float* frame) {
             any_in_band = true;
         }
     }
-    std::copy(frame, frame + kPixels, prev_);
+    std::copy(sm, sm + kPixels, prev_);
 
     // A frame where more than max_pixels changed is a corrupted read, not a
     // person (see the Python): counted before the exclusion, nothing counts.

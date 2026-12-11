@@ -38,7 +38,8 @@ public:
 
 private:
     MotionConfig cfg_;
-    bool has_prev_ = false;
+    int seen_ = 0;
+    float raw_prev_[kPixels];  // 2-tap Nyquist notch: smooth[n] = 0.5 * (frame[n] + raw_prev_)
     float prev_[kPixels];
     // Ring buffer of recent centroids (deque(maxlen=history)).
     double hist_r_[16], hist_c_[16];
