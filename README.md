@@ -156,9 +156,17 @@ See [firmware/test/sim/README.md](firmware/test/sim/README.md) for the 3D therma
 
 ## Hardware
 
-Full R5 PCB files (KiCad 9 + JLCPCB BOM/CPL/Gerbers) and 3D-printable enclosure STLs/STEPs live under [hardware/](hardware/README.md).
+Full R5 PCB files (KiCad 10 + JLCPCB BOM/CPL/Gerbers) and 3D-printable enclosure STLs/STEPs live under [hardware/](hardware/README.md).
 
 If you would rather not solder or 3D-print one, assembled units built on this same R5 hardware and safety core are available at [stovedetector.com/buy](https://stovedetector.com/buy).
+
+## Local Network & Security Note
+
+The open-source DIY firmware is designed for a **trusted local home network** (similar to ESPHome, Tasmota, or local Home Assistant integrations):
+
+- The local web dashboard (`http://stovedetector.local`) and `/api/*` endpoints (`/api/status`, `/api/frame`, `/api/settings`, `/api/snooze`, `/api/webhook-test`) are unauthenticated on your LAN. Do not port-forward or expose the device directly to the public internet.
+- During initial Wi-Fi provisioning (or if Wi-Fi is unreachable), the temporary `StoveDetector-XXXX` setup access point is open and shuts down automatically once connected.
+- HTTPS webhook delivery accepts self-signed LAN certificates (`setInsecure()`) so it works out of the box with local Home Assistant / ntfy instances; avoid pointing webhooks at untrusted hosts or embedding high-privilege secrets in webhook URLs.
 
 ## Safety Disclaimer
 
@@ -166,4 +174,4 @@ StoveDetector is an **assistive reminder**, not a certified life-safety or fire-
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE) — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party licenses linked into pre-built release binaries.
