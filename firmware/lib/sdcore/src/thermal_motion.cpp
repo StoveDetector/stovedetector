@@ -8,6 +8,8 @@ namespace sd {
 ThermalMotionDetector::ThermalMotionDetector(const MotionConfig& cfg) : cfg_(cfg) {
     if (cfg_.history > 16) cfg_.history = 16;
     if (cfg_.history < 1) cfg_.history = 1;
+    std::fill(prev_delta_, prev_delta_ + kPixels, 0.0f);
+    std::fill(flutter_, flutter_ + kPixels, 0.0f);
 }
 
 void ThermalMotionDetector::pushHistory(double r, double c) {
@@ -48,6 +50,7 @@ bool ThermalMotionDetector::update(const float* frame) {
     float peak_dt = 0.0f;
     int n = 0;
     int excluded = 0;
+    int flutter_excluded = 0;
     int transients = 0;
 
     for (int i = 0; i < kPixels; ++i) {
@@ -67,7 +70,6 @@ bool ThermalMotionDetector::update(const float* frame) {
             ++excluded;
             body[i] = false;
         }
-        if (body[i]) ++n;
         if (in_band) {
             const float ad = std::fabs(d);
             if (!any_in_band || ad > peak_dt) peak_dt = ad;
@@ -83,10 +85,33 @@ bool ThermalMotionDetector::update(const float* frame) {
         std::fill(body, body + kPixels, false);
         n = 0;
         excluded = 0;
+    } else {
+        // Update per-pixel high-frequency flutter EMA on valid frames only.
+        // Back-to-back sign reversals (d * prev_delta < 0) are zero on monotonic
+        // human entry/exit edges, but build up rapidly on turbulent steam,
+        // hood-fan drafts, and hot-air vent plumes.
+        const float alpha = cfg_.flutter_alpha;
+        const bool gate_on = cfg_.flutter_max > 0.0f;
+        for (int i = 0; i < kPixels; ++i) {
+            const float d = delta[i];
+            const float pd = prev_delta_[i];
+            const float rev = (d * pd < 0.0f) ? std::min(std::fabs(d), std::fabs(pd)) : 0.0f;
+            flutter_[i] += alpha * (rev - flutter_[i]);
+            prev_delta_[i] = d;
+            if (body[i]) {
+                if (gate_on && flutter_[i] >= cfg_.flutter_max) {
+                    ++flutter_excluded;
+                    body[i] = false;
+                } else {
+                    ++n;
+                }
+            }
+        }
     }
 
     last_pixel_count = n;
     last_excluded_count = excluded;
+    last_flutter_excluded_count = flutter_excluded;
     last_peak_dt = any_in_band ? peak_dt : 0.0f;
 
     if (n < cfg_.min_pixels) {

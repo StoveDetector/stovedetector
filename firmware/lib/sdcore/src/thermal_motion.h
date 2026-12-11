@@ -19,6 +19,12 @@ struct MotionConfig {
     int history = 5;
     float hot_max = 60.0f;  // a pixel above this (now or before) is never a candidate
     int max_pixels = 192;   // more changed pixels than this = a corrupted frame, not a person
+    // Per-pixel high-frequency flutter gate: suppresses pixels with sustained
+    // back-to-back sign-reversing thermal chatter (steam plumes, hood drafts,
+    // appliance vents) while passing monotonic human body edges intact.
+    // Set flutter_max <= 0 to disable.
+    float flutter_alpha = 1.0f / 60.0f;  // EMA smoothing (~15 s tau at 4 Hz)
+    float flutter_max = 0.16f;           // °C reversal EMA above which a pixel is excluded
 };
 
 class ThermalMotionDetector {
@@ -33,14 +39,17 @@ public:
     double last_displacement = 0.0;
     float last_peak_dt = 0.0f;
     int last_pixel_count = 0;
-    int last_excluded_count = 0;  // transient pixels dropped by the hot-pixel exclusion
-    bool last_garbage = false;    // the last frame changed more than max_pixels: ignored
+    int last_excluded_count = 0;          // transient pixels dropped by the hot-pixel exclusion
+    int last_flutter_excluded_count = 0;  // transient pixels dropped by the plume flutter gate
+    bool last_garbage = false;            // the last frame changed more than max_pixels: ignored
 
 private:
     MotionConfig cfg_;
     int seen_ = 0;
-    float raw_prev_[kPixels];  // 2-tap Nyquist notch: smooth[n] = 0.5 * (frame[n] + raw_prev_)
+    float raw_prev_[kPixels];   // 2-tap Nyquist notch: smooth[n] = 0.5 * (frame[n] + raw_prev_)
     float prev_[kPixels];
+    float prev_delta_[kPixels]; // previous smoothed per-pixel delta for sign-reversal flutter
+    float flutter_[kPixels];    // EMA of back-to-back sign-reversal magnitude (°C)
     // Ring buffer of recent centroids (deque(maxlen=history)).
     double hist_r_[16], hist_c_[16];
     int hist_len_ = 0;

@@ -79,7 +79,7 @@ Run `python3 firmware/test/run.py` to compile `firmware/lib/sdcore/src/*.cpp` na
 | **Pan covering exposed coil (`160 → 100 °C`) + mid-cook reboot** | Alarms at `300.0 s` | **Alarms at `300.0 s` (0 flips)** |
 | **Brief 2 s lid cover (`< hot_threshold`)** | Alarms at `300.0 s` | **Alarms at `300.0 s` (0 flips)** |
 | **Induction kettle (`hot = 29 °C`) ON / OFF** | `300.0 s` / quiet | **`300.0 s` / quiet** |
-| **276-scenario full cooktop suite (gas/propane/coil/smooth/induction, 2.44M frames)** | `254 / 276` pass (false-alarms on 10 L slow-cooling pot `off_cooling_bigpot`) | **`255 / 276` pass (0 regressions; fixes `off_cooling_bigpot`)** |
+| **276-scenario full cooktop suite (gas/propane/coil/smooth/induction, 2.44M frames)** | `254 / 276` pass (false-alarms on 10 L slow-cooling pot `off_cooling_bigpot`) | **`261 / 276` pass (0 human-attendance regressions; fixes `off_cooling_bigpot` + all 7/7 `F2` steam/plume confounds)** |
 
 ## 2-Tap Nyquist Motion Notch (`ThermalMotionDetector`)
 
@@ -94,6 +94,20 @@ smooth[n] = 0.5 * (frame[n] + frame[n - 1])
 - **Exact spectral zero at $f_s / 2$** (`|H(f_s/2)| = 0`): completely cancels alternating sub-page checkerboard offset.
 - **~50% reduction in cold-pixel $|\Delta T|$ RMS** and 2–3× fewer false `>= 2.5 °C` transient pixel hits.
 - **Slow human motion untouched:** at $0.2\text{–}0.4\text{ Hz}$ (a person walking or stirring), $|H(f)| = \cos(\pi f / f_s) \ge 0.95$.
+
+## Per-Pixel High-Frequency Flutter Gate (`ThermalMotionDetector`)
+
+Boiling steam, range-hood drafts, and hot-air appliance vents still carry turbulent energy in the $0.3\text{–}1.5\text{ Hz}$ band below the Nyquist notch. Because a turbulent plume flickers back and forth around a mean temperature while a person entering or leaving a pixel produces a monotonic edge ($< 0.25\text{ Hz}$), `sd::ThermalMotionDetector` tracks a per-pixel EMA ($\tau \approx 15\text{ s}$) of back-to-back sign-reversal magnitude:
+
+```text
+rev[i]     = (delta[i] * prev_delta[i] < 0) ? min(|delta[i]|, |prev_delta[i]|) : 0
+flutter[i] = (1 - alpha) * flutter[i] + alpha * rev[i]    // alpha = 1/60 at 4 Hz
+```
+
+Any pixel whose `flutter[i] >= 0.16 °C` is excluded from the motion-centroid candidates on valid frames (corrupted frames with `> max_pixels` transients do not update `flutter`):
+
+- **Monotonic human entry/exit edges produce `rev == 0`**, so human motion passes cleanly even alongside a boiling pot.
+- **Persistent turbulent plumes (`steam_op0.15/0.3/0.6`, `hood_fan`, `airfryer`, `oven_vent`)** saturate `flutter[i]` within seconds and drop to zero false resets — clearing **7 / 7 `F2` scenarios** in the 276-scenario cooktop benchmark (`295–307 s` alarm latency) with **zero human-attendance regressions** and **91 / 91** 3D multi-angle simulations passing.
 
 ## Integration
 

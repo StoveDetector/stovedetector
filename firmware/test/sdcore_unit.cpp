@@ -94,7 +94,58 @@ static void testThermalMotion() {
             for (int c = 4; c < 10; ++c) f[r * sd::kCols + c] = 22.0f + (((r + c) % 2 == 0) ? sign : -sign);
         assert(!nyq.update(f));
     }
-    std::printf("PASS ThermalMotionDetector body tracking, hot-pixel exclusion & Nyquist notch\n");
+
+    // Persistent turbulent plume chatter (sub-Nyquist 0.5-1 Hz sign-reversing
+    // flicker in body band over a fixed 5x5 patch) must be suppressed by the
+    // per-pixel flutter gate while real human motion elsewhere still detects!
+    sd::MotionConfig pcfg;
+    pcfg.body_min = 30.0f;
+    pcfg.body_max = 42.0f;
+    pcfg.use_spatial_filter = true;
+    pcfg.min_pixels = 3;
+    pcfg.displacement_px = 2.5;
+    pcfg.history = 6;
+    sd::ThermalMotionDetector plume(pcfg);
+    // Warm up flutter gate for 120 frames (30 s at 4 Hz): deterministic
+    // chaotic sub-Nyquist plume waves across rows 6..10, cols 10..14.
+    int late_plume_hits = 0;
+    for (int step = 0; step < 160; ++step) {
+        fillFrame(f, 22.0f);
+        for (int r = 6; r <= 10; ++r) {
+            for (int c = 10; c <= 14; ++c) {
+                // Phase-shifted 0.8 Hz + 1.1 Hz oscillation (passes 2-tap Nyquist notch,
+                // produces continuous back-to-back sign reversals at every plume pixel).
+                const float ph = 0.25f * static_cast<float>(step);
+                const float v = 35.0f + 5.0f * std::sin(5.2f * ph + 0.9f * r) * std::cos(3.7f * ph + 1.1f * c);
+                f[r * sd::kCols + c] = v;
+            }
+        }
+        const bool m = plume.update(f);
+        if (step >= 80 && m) ++late_plume_hits;
+    }
+    assert(late_plume_hits == 0);
+    assert(plume.last_flutter_excluded_count > 0);
+
+    // While the plume is STILL flickering, a real person sweeps across rows 17..19 -> MUST detect!
+    bool human_seen_with_plume = false;
+    for (int step = 160; step < 172; ++step) {
+        fillFrame(f, 22.0f);
+        for (int r = 6; r <= 10; ++r) {
+            for (int c = 10; c <= 14; ++c) {
+                const float ph = 0.25f * static_cast<float>(step);
+                f[r * sd::kCols + c] = 35.0f + 5.0f * std::sin(5.2f * ph + 0.9f * r) * std::cos(3.7f * ph + 1.1f * c);
+            }
+        }
+        const int hc = 4 + (step - 160);
+        if (hc + 3 < sd::kCols) {
+            for (int dr = 0; dr < 3; ++dr)
+                for (int dc = 0; dc < 3; ++dc) f[(17 + dr) * sd::kCols + (hc + dc)] = 35.0f;
+        }
+        if (plume.update(f)) human_seen_with_plume = true;
+    }
+    assert(human_seen_with_plume);
+
+    std::printf("PASS ThermalMotionDetector body tracking, hot-pixel exclusion, Nyquist notch & flutter gate\n");
 }
 
 static void testFlaggedPixels() {
