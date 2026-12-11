@@ -27,7 +27,8 @@ An open-source, thermal-camera unattended-stove alarm built on a **Seeed XIAO ES
 │   │   ├── safety.*           # Core 1 safety task + RTC reboot carry
 │   │   ├── web.*              # Core 0 WiFi portal, thermal UI & webhooks
 │   │   └── main.cpp           # Entry point
-│   └── test/                  # Native C++11 test suite (g++ -Wall -Wextra -Werror)
+│   └── test/                  # Native C++17 test suite (g++ -Wall -Wextra -Werror)
+│       └── sim/               # 3D multi-angle thermal stove & MLX90640 camera simulator
 ├── hardware/
 │   ├── pcb/                   # XIAO Carrier R5 (KiCad 9 + JLCPCB manufacturing pack)
 │   └── enclosure/             # 3D-printable V1 R5 case + ball-socket mount (STL/STEP)
@@ -88,11 +89,15 @@ Paste any `http://` or `https://` URL into **Webhook URL** in the web dashboard 
 
 ## Running the C++ Safety Tests
 
-No ESP32 hardware required — compiles `firmware/lib/sdcore/src/*.cpp` natively with `g++`:
+No ESP32 hardware required — compiles `firmware/lib/sdcore/src/*.cpp` and the 3D multi-angle thermal stove simulator natively with `g++`:
 
 ```bash
 python3 firmware/test/run.py
+python3 firmware/test/run.py --sim-only          # full 7-mount x 10-scenario matrix
+python3 firmware/test/run.py --asan              # run with AddressSanitizer + UBSan
 ```
+
+See [firmware/test/sim/README.md](firmware/test/sim/README.md) for the 3D thermal camera model, mounting presets, and scenario details.
 
 ## Hardware
 

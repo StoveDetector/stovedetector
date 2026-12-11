@@ -14,6 +14,7 @@ and verifies:
   - Low-threshold induction kettle (hot = 29 C)
   - Frame-rate invariance (1 Hz vs 4 Hz) & telemetry()
   - 50-seed Monte Carlo noise robustness at tau = 8000 s (in compiled C++)
+  - 3D multi-angle thermal stove & MLX90640 camera simulation suite (7 mounts x 10 scenarios)
 """
 
 import math
@@ -25,12 +26,36 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SDCORE = HERE.parent / "lib" / "sdcore" / "src"
+SIMDIR = HERE / "sim"
 sys.path.insert(0, str(HERE))
 
 from cooling_traces import cooling_trace  # noqa: E402
 
 
-def compile_binaries(tmp: Path, asan: bool = False) -> tuple[Path, Path]:
+def compile_sim(tmp: Path, asan: bool = False) -> Path:
+    sim_exe = tmp / "sim_suite"
+    common = ["g++", "-std=c++17", "-O2", "-pthread", "-Wall", "-Wextra", "-Werror", f"-I{SDCORE}", f"-I{SIMDIR}"]
+    if asan:
+        common += ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
+    subprocess.run(
+        common
+        + [
+            str(SIMDIR / "sim_suite.cpp"),
+            str(SIMDIR / "thermal_sim.cpp"),
+            str(SDCORE / "thermal_observer.cpp"),
+            str(SDCORE / "frame.cpp"),
+            str(SDCORE / "flagged_pixels.cpp"),
+            str(SDCORE / "thermal_motion.cpp"),
+            str(SDCORE / "hand_cover.cpp"),
+            "-o",
+            str(sim_exe),
+        ],
+        check=True,
+    )
+    return sim_exe
+
+
+def compile_binaries(tmp: Path, asan: bool = False, include_sim: bool = True) -> tuple[Path, Path, Path | None]:
     obs_exe = tmp / "observer_cli"
     unit_exe = tmp / "sdcore_unit"
     common = ["g++", "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", f"-I{SDCORE}"]
@@ -54,7 +79,8 @@ def compile_binaries(tmp: Path, asan: bool = False) -> tuple[Path, Path]:
         ],
         check=True,
     )
-    return obs_exe, unit_exe
+    sim_exe = compile_sim(tmp, asan=asan) if include_sim else None
+    return obs_exe, unit_exe, sim_exe
 
 
 def run_cpp(exe: Path, cmds: list[str], hot: float = 80.0, dur: float = 300.0):
@@ -92,9 +118,25 @@ def run_cpp(exe: Path, cmds: list[str], hot: float = 80.0, dur: float = 300.0):
 
 
 def main():
-    asan = "--asan" in sys.argv[1:]
+    argv = sys.argv[1:]
+    sim_extra: list[str] = []
+    if "--" in argv:
+        sep = argv.index("--")
+        sim_extra = argv[sep + 1 :]
+        argv = argv[:sep]
+
+    asan = "--asan" in argv
+    sim_only = "--sim-only" in argv
+    no_sim = "--no-sim" in argv
+    sim_verbose = "--sim-verbose" in argv
+
     with tempfile.TemporaryDirectory() as td:
-        exe, unit_exe = compile_binaries(Path(td), asan=asan)
+        if sim_only:
+            sim_exe = compile_sim(Path(td), asan=asan)
+            subprocess.run([str(sim_exe)] + sim_extra, check=True)
+            return
+
+        exe, unit_exe, sim_exe = compile_binaries(Path(td), asan=asan, include_sim=not no_sim)
         subprocess.run([str(unit_exe)], check=True)
 
         # 1. All 20 R3 cooling-to-cold traces
@@ -246,6 +288,15 @@ def main():
             alarm, _, _ = run_cpp(exe, cmds)
             assert alarm is None, f"Monte Carlo false alarm at seed={seed} step={alarm}"
         print("PASS 50/50 Monte Carlo noise seeds at tau=8000s (0 false alarms)")
+
+        # 10. 3D multi-angle thermal stove & MLX90640 camera simulation suite
+        if sim_exe is not None:
+            sys.stdout.flush()
+            sim_cmd = [str(sim_exe)]
+            if not sim_verbose and not sim_extra:
+                sim_cmd.append("--quiet")
+            sim_cmd.extend(sim_extra)
+            subprocess.run(sim_cmd, check=True)
 
 
 if __name__ == "__main__":
