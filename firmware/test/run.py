@@ -1,0 +1,249 @@
+#!/usr/bin/env python3
+"""Native C++11 verification suite for StoveDetector sdcore.
+
+Compiles firmware/lib/sdcore/src/*.cpp natively with g++ (-Wall -Wextra -Werror)
+and verifies:
+  - sdcore unit suite (sanitizeFrame, MaskGuard, AlarmInput, HandCover,
+    ThermalMotionDetector, FlaggedPixels)
+  - ThermalObserver across all 20 R3 cooling-to-cold traces (0 false alarms)
+  - Paired counterexample: slow cooling + repeated 3.5 C reheating pulses
+  - Electric coil cycling (48 s, 60 s, 90 s periods)
+  - Burner turned down to low (165 C -> 110 / 98 / 90 C)
+  - Pan covering exposed coil + mid-cook crash/WDT reboot with RTC carry
+  - Brief 2 s lid cover (< hot_threshold)
+  - Low-threshold induction kettle (hot = 29 C)
+  - Frame-rate invariance (1 Hz vs 4 Hz) & telemetry()
+  - 50-seed Monte Carlo noise robustness at tau = 8000 s (in compiled C++)
+"""
+
+import math
+import random
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+SDCORE = HERE.parent / "lib" / "sdcore" / "src"
+sys.path.insert(0, str(HERE))
+
+from cooling_traces import cooling_trace  # noqa: E402
+
+
+def compile_binaries(tmp: Path) -> tuple[Path, Path]:
+    obs_exe = tmp / "observer_cli"
+    unit_exe = tmp / "sdcore_unit"
+    common = ["g++", "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", f"-I{SDCORE}"]
+    subprocess.run(
+        common + [str(HERE / "observer_cli.cpp"), str(SDCORE / "thermal_observer.cpp"), "-o", str(obs_exe)],
+        check=True,
+    )
+    subprocess.run(
+        common
+        + [
+            str(HERE / "sdcore_unit.cpp"),
+            str(SDCORE / "thermal_observer.cpp"),
+            str(SDCORE / "frame.cpp"),
+            str(SDCORE / "flagged_pixels.cpp"),
+            str(SDCORE / "thermal_motion.cpp"),
+            str(SDCORE / "hand_cover.cpp"),
+            "-o",
+            str(unit_exe),
+        ],
+        check=True,
+    )
+    return obs_exe, unit_exe
+
+
+def run_cpp(exe: Path, cmds: list[str], hot: float = 80.0, dur: float = 300.0):
+    full_cmds = [f"cfg {hot} {dur}"] + cmds
+    res = subprocess.run([str(exe)], input="\n".join(full_cmds) + "\n", text=True, capture_output=True, check=True)
+    lines = [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
+
+    alarm_step = None
+    flips = 0
+    prev_p = None
+    telem = []
+    step_idx = 0
+    for ln in lines:
+        parts = ln.split()
+        if parts[0] == "telem":
+            telem.append(
+                {
+                    "phase": parts[1],
+                    "excess_c": float(parts[2]),
+                    "tau_est_s": math.inf if float(parts[3]) < 0 else float(parts[3]),
+                    "active_heat": bool(int(parts[4])),
+                    "elapsed_s": float(parts[5]),
+                    "remaining_s": float(parts[6]),
+                }
+            )
+            continue
+        p = parts[0]
+        if prev_p is not None and p != prev_p and {p, prev_p} == {"watching", "cooling"}:
+            flips += 1
+        prev_p = p
+        if p == "alarm" and alarm_step is None:
+            alarm_step = step_idx
+        step_idx += 1
+    return alarm_step, flips, telem
+
+
+def main():
+    with tempfile.TemporaryDirectory() as td:
+        exe, unit_exe = compile_binaries(Path(td))
+        subprocess.run([str(unit_exe)], check=True)
+
+        # 1. All 20 R3 cooling-to-cold traces
+        for tau in (300, 600, 1200, 1500, 2400, 3000, 3600, 5400, 7200, 8000):
+            for noise in (False, True):
+                cmds = []
+                first = True
+                for now, temp, present in cooling_trace(float(tau), dip=3.0, width=15.0, noise=noise):
+                    if first:
+                        cmds.append(f"init {temp:.6f} {now:.6f}")
+                        first = False
+                    cmds.append(f"upd {temp:.6f} {now:.6f}")
+                    if present:
+                        cmds.append(f"reset {now:.6f}")
+                alarm, flips, _ = run_cpp(exe, cmds)
+                assert alarm is None, f"R3 false alarm on tau={tau} noise={noise} at step {alarm}"
+                assert flips <= 2, f"Too many flips ({flips}) on tau={tau} noise={noise}"
+        print("PASS 20/20 R3 cooling-to-cold traces (0 false alarms)")
+
+        # 2. Paired counterexample: slow cooling + repeated 3.5 C reheating pulses
+        cmds = []
+        first = True
+        for now, temp, present in cooling_trace(3000.0, dip=0.0, noise=True, end=1800):
+            s = now - 1000.0
+            if s > 650 and (s - 650) % 70 < 20:
+                temp += 3.5 * math.sin(math.pi * ((s - 650) % 70) / 20.0)
+            if first:
+                cmds.append(f"init {temp:.6f} {now:.6f}")
+                first = False
+            cmds.append(f"upd {temp:.6f} {now:.6f}")
+            if present:
+                cmds.append(f"reset {now:.6f}")
+        alarm, _, _ = run_cpp(exe, cmds)
+        assert alarm is not None
+        print(f"PASS paired reheating counterexample alarmed at {alarm * 0.25:.1f}s")
+
+        # 3. Electric coil cycling (48s, 60s, 90s)
+        for period in (48, 60, 90):
+            cmds = ["init 175.0 1000.0"]
+            for k in range(500 * 4):
+                s = k * 0.25
+                temp = 175.0 + 35.0 * (0.5 - 0.5 * math.cos(2 * math.pi * (s % period) / period))
+                cmds.append(f"upd {temp:.6f} {1000.0 + s:.6f}")
+            cmds.append("telem 1500.0")
+            alarm, _, telem = run_cpp(exe, cmds)
+            assert alarm is not None and 299.0 <= alarm * 0.25 <= 305.0
+            assert telem[-1]["active_heat"] is True
+        print("PASS electric coil cycling (48s/60s/90s) alarmed on deadline (300s)")
+
+        # 4. Burner turned down to low (165 C -> 110/98/90 C)
+        for plateau in (110.0, 98.0, 90.0):
+            cmds = ["init 165.0 1000.0"]
+            for k in range(1, 900 * 4):
+                s = k * 0.25
+                temp = plateau + (165.0 - plateau) * math.exp(-s / 60.0)
+                cmds.append(f"upd {temp:.6f} {1000.0 + s:.6f}")
+            alarm, _, _ = run_cpp(exe, cmds)
+            assert alarm is not None and alarm * 0.25 <= 630.0
+        print("PASS turned-down-not-off alarmed within 630s across plateaus")
+
+        # 5. Pan cover + mid-cook reboot with RTC carry
+        cmds = ["init 160.0 1000.0"]
+        for k in range(1, 360 * 4):
+            s = k * 0.25
+            temp = 160.0 if s < 20.0 else 100.0 + 0.04 * (s - 20.0)
+            if k == 200 * 4:
+                cmds.append(f"save {1000.0 + s:.6f}")
+                cmds.append(f"reboot {temp:.6f} {1000.0 + s + 1.0:.6f}")
+            cmds.append(f"upd {temp:.6f} {1000.0 + s + (1.0 if k >= 200 * 4 else 0.0):.6f}")
+        alarm, _, _ = run_cpp(exe, cmds)
+        assert alarm is not None and 299.0 <= alarm * 0.25 <= 302.0
+        print("PASS pan-cover + crash/WDT reboot with RTC carry alarmed on exact deadline")
+
+        # 6. Brief 2s lid cover
+        cmds = ["init 150.0 1000.0"]
+        for k in range(1, 320 * 4):
+            s = k * 0.25
+            temp = 35.0 if (150.0 <= s <= 152.0 or 250.0 <= s <= 252.0) else 150.0
+            cmds.append(f"upd {temp:.6f} {1000.0 + s:.6f}")
+        alarm, flips, _ = run_cpp(exe, cmds)
+        assert alarm is not None and abs(alarm * 0.25 - 300.0) <= 1.0 and flips == 0
+        print("PASS brief 2s lid cover invisible (300.0s, 0 flips)")
+
+        # 7. Low-threshold induction kettle (hot = 29 C)
+        cmds_on = ["init 44.0 1000.0"] + [
+            f"upd {44.0 + math.sin(2 * math.pi * (k * 0.25) / 30.0):.6f} {1000.0 + k * 0.25:.6f}"
+            for k in range(1, 350 * 4)
+        ]
+        alarm, _, _ = run_cpp(exe, cmds_on, hot=29.0)
+        assert alarm is not None and abs(alarm * 0.25 - 300.0) <= 1.0
+        cmds_off = ["init 48.0 1000.0"] + [
+            f"upd {22.0 + 26.0 * math.exp(-(k * 0.25) / 600.0):.6f} {1000.0 + k * 0.25:.6f}"
+            for k in range(1, 1200 * 4)
+        ]
+        alarm_off, _, _ = run_cpp(exe, cmds_off, hot=29.0)
+        assert alarm_off is None
+        print("PASS induction kettle (hot=29C): ON alarms at 300s, OFF stays quiet")
+
+        # 8. Frame-rate invariance (1 Hz vs 4 Hz) & telemetry()
+        tau = 2400.0
+        cmds_4hz = ["init 200.0 1000.0"]
+        cmds_1hz = ["init 200.0 1000.0"]
+        for k in range(1, 400 * 4 + 1):
+            s = k * 0.25
+            temp = 22.0 + 178.0 * math.exp(-s / tau)
+            cmds_4hz.append(f"upd {temp:.6f} {1000.0 + s:.6f}")
+            if k % 4 == 0:
+                cmds_1hz.append(f"upd {temp:.6f} {1000.0 + s:.6f}")
+        cmds_4hz.append("telem 1400.0")
+        cmds_1hz.append("telem 1400.0")
+        _, _, t4 = run_cpp(exe, cmds_4hz)
+        _, _, t1 = run_cpp(exe, cmds_1hz)
+        assert t4[0]["phase"] == "cooling" and t1[0]["phase"] == "cooling"
+        assert abs(t4[0]["tau_est_s"] - tau) / tau < 0.05
+        assert abs(t1[0]["tau_est_s"] - tau) / tau < 0.05
+        assert abs(t4[0]["tau_est_s"] - t1[0]["tau_est_s"]) / tau < 0.03
+        print(f"PASS frame-rate invariance (1Hz tau={t1[0]['tau_est_s']:.0f}s vs 4Hz tau={t4[0]['tau_est_s']:.0f}s)")
+
+        # 9. 50-seed Monte Carlo noise robustness at tau = 8000 s
+        shape = (0.2857, 0.7143, 1.0, 0.7143, 0.2857, 0.0)
+        a = math.exp(-0.25 / 5.0)
+        dstart = 600.0 + max(450.0, 8000.0 * 0.12 + 330.0)
+        end = 600.0 + 8000.0 * math.log((220.0 - 22.0) / (75.0 - 22.0)) + 15
+        for seed in range(50):
+            rng = random.Random(seed)
+            corr = 0.0
+            cmds = []
+            first = True
+            for k in range(int(end * 4) + 1):
+                t = k * 0.25
+                if t < 120:
+                    temp = 25 + 185 * t / 120
+                elif t < 600:
+                    x = ((t - 120) % 48) / 8
+                    i = int(x)
+                    temp = 210 + 35 * (shape[i] + (shape[(i + 1) % 6] - shape[i]) * (x - i))
+                else:
+                    temp = 22 + (219.9995 - 22) * math.exp(-(t - 600) / 8000.0)
+                if dstart <= t < dstart + 15.0:
+                    temp -= 3.0
+                corr = a * corr + math.sqrt(1 - a * a) * 0.5 * rng.gauss(0, 1)
+                now = t + 1000.0
+                if first:
+                    cmds.append(f"init {temp + corr:.6f} {now:.6f}")
+                    first = False
+                cmds.append(f"upd {temp + corr:.6f} {now:.6f}")
+                if t < 600:
+                    cmds.append(f"reset {now:.6f}")
+            alarm, _, _ = run_cpp(exe, cmds)
+            assert alarm is None, f"Monte Carlo false alarm at seed={seed} step={alarm}"
+        print("PASS 50/50 Monte Carlo noise seeds at tau=8000s (0 false alarms)")
+
+
+if __name__ == "__main__":
+    main()

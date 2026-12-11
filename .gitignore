@@ -1,0 +1,23 @@
+# PlatformIO & build artifacts
+firmware/.pio/
+.pio/
+*.o
+*.elf
+*.bin
+
+# Python test caches
+__pycache__/
+*.pyc
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/
+*.swp
+*~
+
+# KiCad backups
+*-backups/
+*.kicad_pcb-bak
+*.kicad_sch-bak
+*.lck

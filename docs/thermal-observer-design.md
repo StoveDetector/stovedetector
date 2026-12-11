@@ -1,0 +1,68 @@
+# ThermalObserver — Control-Systems Redesign of the Stove Safety Timer
+
+A physically grounded, O(1), allocation-free stove safety timer implemented in pure C++11 ([thermal_observer.h](../firmware/lib/sdcore/src/thermal_observer.h) and [thermal_observer.cpp](../firmware/lib/sdcore/src/thermal_observer.cpp)) as a single source of truth — no duplicate Python implementation.
+
+## Why redesign?
+
+`BucketTimer` accumulated two coupled cooling detectors (a `5%` bucket crossing + EMA trough baseline that resets `elapsed`, plus a `1.5 °C` peak-hold cooling gate that pauses expiry) totaling ~20 interacting state variables.
+
+A control-systems approach starts from the plant ODE instead:
+
+```text
+dT/dt = u(t) - (T - T_room) / tau
+```
+
+Transforming to **log excess temperature** `y(t) = ln(max(T - T_room, 5 °C))`:
+
+```text
+dy/dt = u(t) / (T - T_room) - 1 / tau
+```
+
+- **Passive cooling (`u = 0`):** a straight line of constant negative fractional slope `-1 / tau`, independent of absolute temperature (works identically at `240 °C` and `35 °C`).
+- **Active steady heat (`u > 0`):** flat (`dy/dt ~ 0`).
+- **Electric coil cycling:** periodic upward energy injections with mean `dy/dt ~ 0` over the fading-memory window.
+
+## 3-Stage Architecture
+
+1. **Signal conditioning & source-step gate:**
+   - Readings below `hot_threshold` feed only `hot_off_delay` (brief 2 s hand/lid covers are invisible).
+   - `2 °C/s` slew limiter + `6 s` EMA rejects single-frame sensor spikes.
+   - Sustained downward discontinuity (`> 12 °C` for `6 s`, e.g., a pan covering an exposed coil) triggers `rebase()`, resetting the estimator to the new surface while keeping `elapsed` and any latched alarm.
+2. **Shift-invariant Exponentially Weighted Recursive Least Squares (EW-RLS):**
+   - Tracks 5 centered sufficient statistics (`s0, s1, s2, sy, ssy`) relative to `now` over a fading-memory horizon `W = 75 s`.
+   - Zero heap, O(1) per sample, 100% frame-rate invariant (`dt = 0.125..2.0 s`), zero floating-point epoch cancellation.
+   - Directly estimates `rate_per_s = dy/dt` and `tau_est_s = -1 / rate_per_s`.
+3. **Active-heat oscillation guard & single safety clock:**
+   - Two filtered upward excursions `>= 1.5 °C` separated by a `>= 1.5 °C` fall within `180 s` flag `active_heat = true`, releasing any cooling hold immediately (catches coil cycling and periodic reheating while ignoring a single `3 °C / 15 s` negative dip).
+   - One countdown clock (`timer_start`), reset only by human motion or going cold. Cooling gates expiry (`rate_per_s <= -1/12000`, release `>= -1/16000`, drop `>= 1.5 °C`) and never resets `elapsed`.
+
+## Debuggable Telemetry
+
+Every frame exposes 4 human-readable physical numbers via `telemetry(now)`:
+
+| Field | Meaning |
+|---|---|
+| `excess_c` | Smoothed degrees above `T_room` |
+| `tau_est_s` | Estimated Newton cooling time constant (`-1 / rate_per_s`, or `inf` when flat/heating) |
+| `active_heat` | Whether repeated upward energy injection was detected within `180 s` |
+| `elapsed_s` / `remaining_s` | Unattended countdown state (`idle` / `watching` / `cooling` / `alarm`) |
+
+## Head-to-Head Benchmark vs `BucketTimer`
+
+Run `python3 firmware/test/run.py` to compile `firmware/lib/sdcore/src/*.cpp` natively (`-Wall -Wextra -Werror`) and run all unit, kitchen, and Monte Carlo checks directly against the C++ implementation:
+
+| Scenario | `BucketTimer` | `ThermalObserver` |
+|---|---|---|
+| **20 R3 cooling-to-cold traces (`tau = 300..8000 s`, clean + OU noise + `3 °C / 15 s` dip)** | 0/20 false alarms (21 flips/trace) | **0/20 false alarms (1 flip/trace)** |
+| **50-seed Monte Carlo OU noise at `tau = 8000 s`** | — | **0/50 false alarms** |
+| **Paired counterexample (`tau = 3000 s` + repeated `3.5 °C` reheating)** | Alarms at `940.5 s` (27 flips) | **Alarms at `899.8 s` (0 flips)** |
+| **Electric coil cycling (`48 s / 60 s / 90 s` periods)** | Alarms at `344–372 s` (7–13 flips) | **Alarms at exact `300.0 s` (0–2 flips)** |
+| **Burner turned down, not off (`165 → 90 °C`, `tau = 60 / 150 / 400 s`)** | `618 / 1023 / 1630 s` | **`613 / 919 / 1675 s`** |
+| **1-hour steady simmer wobble (`±1.3 °C`)** | **205 status flips** | **4 status flips (51× less chatter)** |
+| **Pan covering exposed coil (`160 → 100 °C`) + mid-cook reboot** | Alarms at `300.0 s` | **Alarms at `300.0 s` (0 flips)** |
+| **Brief 2 s lid cover (`< hot_threshold`)** | Alarms at `300.0 s` | **Alarms at `300.0 s` (0 flips)** |
+| **Induction kettle (`hot = 29 °C`) ON / OFF** | `300.0 s` / quiet | **`300.0 s` / quiet** |
+
+## Integration
+
+`sd::ThermalObserver` is the sole safety timer in `firmware/src/safety.cpp`, running on Core 1 at 4 Hz with `RTC_NOINIT_ATTR` carry preservation across watchdog/crash reboots and live telemetry exposed on the local web UI (`/api/status`).

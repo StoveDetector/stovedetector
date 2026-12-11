@@ -1,0 +1,16 @@
+Reference,Value,MPN,LCSC,Footprint,Note
+U1,XIAO ESP32-S3,XIAO ESP32-S3,C47997983,XIAO-ESP32-S3-DIP,castellated module
+BZ1,PKLCS1212E4001-R1,"Murata PKLCS1212E4001-R1, 12 mm SMD piezo sounder, 4 kHz",C113159,Buzzer_Murata_PKLCS1212E,"SMD, JLCPCB extended part"
+U2,MLX90640ESF-BAA,MLX90640ESF-BAA-000-TU (110 x 75 degrees),C17380659,MLX90640_TO39,"through hole; JLCPCB extended part, out of their stock 2026-09-26"
+C1,10uF,10 uF 25 V X5R 0805,C15850,C_0805_2012Metric,"SMD, JLCPCB basic part"
+C2,100nF,100 nF 50 V X7R 0603,C14663,C_0603_1608Metric,"SMD, JLCPCB basic part"
+R2,4.7k,4.7 k 0603,C23162,R_0603_1608Metric,"SMD, JLCPCB basic part"
+R3,4.7k,4.7 k 0603,C23162,R_0603_1608Metric,"SMD, JLCPCB basic part"
+U3,PAM8904EGPR,"Diodes PAM8904EGPR, piezo driver (loads to 47 nF), W-QFN 2x2 0.4 mm pitch",C510550,PAM8904E_WQFN2020-12,"SMD, JLCPCB extended part"
+C3,10uF,"10 uF 25 V X5R 0603 (VIN; with FB1 and F1, a low-pass for the pump current)",C96446,C_0603_1608Metric,"SMD, JLCPCB basic part"
+C4,4.7uF,4.7 uF 16 V X5R 0603 (VOUT; 4.7 nominal because at 10 V bias an X5R keeps about half),C19666,C_0603_1608Metric,"SMD, JLCPCB basic part"
+R1,100k,100 k 0603: holds DIN low while the XIAO boots and D10 floats,C25803,R_0603_1608Metric,"SMD, JLCPCB basic part"
+C5,1uF,1 uF 50 V X5R 0603 (flying 1),C15849,C_0603_1608Metric,"SMD, JLCPCB basic part"
+C6,1uF,1 uF 50 V X5R 0603 (flying 2),C15849,C_0603_1608Metric,"SMD, JLCPCB basic part"
+F1,0.2A,"Littelfuse 0805L020YR, PTC 0.2 A hold / 0.5 A trip, 9 V, 0805, UL 1434 file E183209",C126816,Fuse_0805_Littelfuse_0805L,"SMD, JLCPCB extended part"
+FB1,1R,"Vishay CRCW12061R00FKEAHP, 1 ohm 1 % 1206 0.75 W pulse-proof: input-filter resistance; carries any fault current F1 does not clear (a 1206 ferrite bead fits if the pre-scan asks)",C844653,R_1206_3216Metric,"SMD, JLCPCB extended part"

@@ -1,0 +1,107 @@
+# StoveDetector
+
+An open-source, thermal-camera unattended-stove alarm built on a **Seeed XIAO ESP32-S3** and an **MLX90640 32×24 IR sensor** (~$55 BOM).
+
+- **Works 100% offline** — dedicated Core 1 safety task (`4 Hz`, hardware watchdog, local piezo alarm, RTC countdown preservation across reboots).
+- **Control-systems cooling observer (`sd::ThermalObserver`)** — estimates Newton's cooling time constant $\tau$ in log excess temperature with O(1) shift-invariant recursive least squares, cleanly distinguishing passive cooling from steady simmering, electric coil cycling, and turned-down-not-off burners.
+- **No cloud required** — optional WiFi setup portal (`StoveDetector-XXXX`), embedded live 32×24 thermal web dashboard (`http://stovedetector.local`), and optional HTTP/HTTPS webhook notifications (Home Assistant, ntfy.sh, Pushover, Discord, Slack, or custom endpoint).
+- **Hand-over-sensor snooze** — hold a hand over the lens (`+15 min` per 3 s hold, up to 60 min); double-tap to unsnooze.
+- **Open-source R5 hardware** — KiCad 9 schematic & PCB, ready-to-order JLCPCB Gerbers/BOM/CPL, and 3D-printable PETG snap-fit enclosure with ball-socket mount.
+
+## Repository Layout
+
+```text
+├── firmware/
+│   ├── platformio.ini         # ESP32-S3 (Seeed XIAO R5 default + DevKitC env)
+│   ├── partitions.csv         # 8 MB flash partition table
+│   ├── lib/sdcore/src/        # Pure C++11, zero-heap safety core (host-testable)
+│   │   ├── thermal_observer.* # EW-RLS cooling observer & single safety clock
+│   │   ├── frame.*            # Glitch sanitization, pixel masking & MaskGuard
+│   │   ├── flagged_pixels.*   # MLX90640 factory bad-pixel interpolation
+│   │   ├── thermal_motion.*   # Human attendance motion detection
+│   │   └── hand_cover.*       # Hand-over-sensor snooze gesture
+│   ├── src/                   # Lean ESP32-S3 firmware (~900 lines)
+│   │   ├── config.h           # R5 pinout and defaults
+│   │   ├── hardware.*         # MLX90640 driver (I2C timeout/recovery) + piezo
+│   │   ├── settings.*         # NVS settings
+│   │   ├── safety.*           # Core 1 safety task + RTC reboot carry
+│   │   ├── web.*              # Core 0 WiFi portal, thermal UI & webhooks
+│   │   └── main.cpp           # Entry point
+│   └── test/                  # Native C++11 test suite (g++ -Wall -Wextra -Werror)
+├── hardware/
+│   ├── pcb/                   # XIAO Carrier R5 (KiCad 9 + JLCPCB manufacturing pack)
+│   └── enclosure/             # 3D-printable V1 R5 case + ball-socket mount (STL/STEP)
+└── docs/
+    └── thermal-observer-design.md
+```
+
+## Quick Start
+
+### 1. Build & Flash Firmware
+
+Requires [PlatformIO](https://platformio.org/):
+
+```bash
+cd firmware
+pio run -t upload
+pio device monitor
+```
+
+### 2. Breadboard / R5 Wiring (Seeed XIAO ESP32-S3)
+
+| Signal | XIAO Pin | GPIO |
+|---|---|---|
+| MLX90640 `SDA` | `D4` | GPIO 5 |
+| MLX90640 `SCL` | `D5` | GPIO 6 |
+| MLX90640 `VIN` / `GND` | `3V3` / `GND` | — |
+| Piezo `+` (or PAM8904 `DIN`) | `D10` (legacy `D3`) | GPIO 9 (GPIO 4) |
+| Piezo `-` return | `D9` (or `GND`) | GPIO 8 |
+
+Using an ESP32-S3-DevKitC-1 instead? Flash with `pio run -e devkitc -t upload` (`SDA=8, SCL=9, Buzzer=4`).
+
+### 3. Optional WiFi & Web Dashboard
+
+1. On first boot, connect to the WiFi access point **`StoveDetector-XXXX`** and enter your WiFi credentials (or ignore it — the alarm works completely offline).
+2. Open **`http://stovedetector.local`** (or the IP printed on serial) to view the live thermal heatmap, real-time `ThermalObserver` telemetry (`excess_c`, `tau_est_s`, `active_heat`, `remaining_s`), snooze controls, and settings.
+3. Hold the **BOOT** button for 5 seconds at any time to reopen the WiFi setup portal.
+
+### 4. Optional Webhook Alerts
+
+Paste any `http://` or `https://` URL into **Webhook URL** in the web dashboard (e.g., Home Assistant webhook or `https://ntfy.sh/your-topic`). On `alarm` and `cleared` transitions, StoveDetector sends a JSON `POST`:
+
+```json
+{
+  "device": "StoveDetector-A1B2",
+  "event": "alarm",
+  "phase": "alarm",
+  "max_temp_c": 168.4,
+  "excess_c": 146.4,
+  "active_heat": true,
+  "elapsed_s": 300.2,
+  "remaining_s": 0.0
+}
+```
+
+## How the Safety Algorithm Works
+
+`sd::ThermalObserver` models the cooktop as a first-order thermal RC plant in log excess temperature $y(t) = \ln(\max(T - T_{\text{room}},\, 5\text{ °C}))$, where passive Newton cooling is a straight line with slope $-1/\tau$. See [docs/thermal-observer-design.md](docs/thermal-observer-design.md) for the full derivation, debuggable telemetry fields, and benchmark results across 20 cooling traces, electric coil cycling, turned-down burners, and 50 Monte Carlo noise seeds.
+
+## Running the C++ Safety Tests
+
+No ESP32 hardware required — compiles `firmware/lib/sdcore/src/*.cpp` natively with `g++`:
+
+```bash
+python3 firmware/test/run.py
+```
+
+## Hardware
+
+Full R5 PCB files (KiCad 9 + JLCPCB BOM/CPL/Gerbers) and 3D-printable enclosure STLs/STEPs live under [hardware/](hardware/README.md).
+
+## Safety Disclaimer
+
+StoveDetector is an **assistive reminder**, not a certified life-safety or fire-suppression device. Always monitor active cooking and maintain working UL-listed smoke detectors in your home.
+
+## License
+
+[MIT](LICENSE)

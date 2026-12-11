@@ -1,0 +1,8 @@
+(footprint "Fiducial_1mm_Mask2mm" (version 20241229) (generator "stovedetector") (layer "F.Cu")
+ (descr "Fiducial, 1 mm copper dot, 2 mm solder-mask opening, no courtyard")
+ (attr smd board_only exclude_from_pos_files exclude_from_bom)
+ (fp_circle (center 0 0) (end 1.0 0) (stroke (width 0.05) (type solid)) (fill no) (layer "F.Fab"))
+ (fp_text reference "FID" (at 0 -1.6) (layer "F.Fab") (effects (font (size 0.5 0.5) (thickness 0.08))))
+ (fp_text value "Fiducial" (at 0 1.6) (layer "F.Fab") (effects (font (size 0.5 0.5) (thickness 0.08))))
+ (pad "" smd circle (at 0 0) (size 1.0 1.0) (layers "F.Cu" "F.Mask") (solder_mask_margin 0.5) (clearance 0.5))
+)

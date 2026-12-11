@@ -1,0 +1,117 @@
+// StoveDetector ESP32 — Control-system ThermalObserver (pure C++11, zero heap).
+//
+// Models the monitored stove surface as a first-order thermal RC plant:
+//   dT/dt = u(t) - (T - T_room) / tau
+// In log excess temperature y(t) = ln(max(T - T_room, min_excess_c)):
+//   dy/dt = u(t) / (T - T_room) - 1 / tau
+//
+// Passive cooling (u = 0) is a straight line with constant negative slope -1/tau,
+// estimated in O(1) by shift-invariant Exponentially Weighted Recursive Least
+// Squares (EW-RLS). Verified by firmware/test/run.py.
+#pragma once
+
+#include <cstdint>
+#include <limits>
+
+namespace sd {
+
+enum class Phase { Idle, Watching, Cooling, Alarm };
+
+inline const char* phaseName(Phase p) {
+    switch (p) {
+        case Phase::Idle: return "idle";
+        case Phase::Watching: return "watching";
+        case Phase::Cooling: return "cooling";
+        case Phase::Alarm: return "alarm";
+    }
+    return "idle";
+}
+
+struct ObserverConfig {
+    double hot_threshold = 65.0;       // degC: stove-on threshold
+    double duration = 300.0;           // s: unattended time before alarm
+    double hot_off_delay = 10.0;       // s: cold persistence before returning to idle
+    double room_temp_c = 22.0;         // degC: ambient reference (e.g. frame median)
+    double window_s = 75.0;            // s: EW-RLS fading-memory horizon
+    double slew_limit_c_s = 2.0;       // C/s: single-frame spike rejection
+    double smooth_tc_s = 6.0;          // s: front-end EMA time constant
+    double max_cool_tau_s = 12000.0;   // s: engage cooling hold when r <= -1/max_cool_tau_s
+    double release_cool_tau_s = 16000.0;  // s: release cooling hold when r >= -1/release_cool_tau_s
+    double min_cool_drop_c = 1.5;      // degC: drop below smoothed peak required to engage cooling
+    double osc_margin_c = 1.5;         // degC: excursion margin for repeated active-heating detection
+    double osc_horizon_s = 180.0;      // s: memory horizon for repeated upward heating excursions
+    double min_obs_weight = 0.25;      // dimensionless EW-RLS warmup weight
+    double min_excess_c = 5.0;         // degC: floor on (T - T_room) for log stability
+};
+
+// Plain-POD RTC snapshot: survives crash/WDT resets without granting extra time.
+struct ObserverCarryState {
+    double s0, s1, s2, sy, ssy;
+    double smooth_c, slew_c, peak_c;
+    double cycle_extreme, cycle_age;
+    double source_gap_age;
+    uint32_t cycle_up, cooling, latched, valid;
+};
+
+struct ObserverTelemetry {
+    Phase phase;
+    double excess_c;
+    double rate_per_s;
+    double tau_est_s;
+    double drop_from_peak_c;
+    bool active_heat;
+    double elapsed_s;
+    double remaining_s;
+};
+
+class ThermalObserver {
+public:
+    explicit ThermalObserver(const ObserverConfig& cfg = ObserverConfig());
+
+    ObserverConfig cfg;
+
+    void initState(double temp, double now, double room_temp_c = -1e9);
+    void update(double temp, double now, double room_temp_c = -1e9);
+    void rebase(double temp, double now);
+    void resetTimer(double now);
+    void restoreElapsed(double elapsed, double now, const ObserverCarryState* carry = nullptr);
+    ObserverCarryState carryState() const;
+
+    bool isRunning() const { return timer_start > 0.0; }
+    bool isExpired() const { return latched; }
+    Phase phase() const;
+    double timerRemaining(double now) const;
+    ObserverTelemetry telemetry(double now) const;
+
+    // Public state for test inspection and diagnostics.
+    double temp = 0.0;
+    double room_temp_c = 22.0;
+    double timer_start = 0.0;
+    double hot_off_time = -11.0;
+    bool latched = false;
+    bool cooling = false;
+
+    bool has_smooth = false;
+    double slew_c = 0.0;
+    double smooth_c = 0.0;
+    double peak_c = 0.0;
+    double source_gap_age = -1.0;
+    double last_time = 0.0;
+
+    double s0 = 0.0, s1 = 0.0, s2 = 0.0, sy = 0.0, ssy = 0.0;
+    double rate_per_s = 0.0;
+    double y_hat = 0.0;
+
+    double cycle_extreme = 0.0;
+    bool cycle_up = false;
+    double cycle_age = std::numeric_limits<double>::infinity();
+    bool active_heat = false;
+
+private:
+    double logExcess(double t) const;
+    bool computeHot(double now);
+    void resetEstimator(double t, double now);
+    void solveRls();
+};
+
+}  // namespace sd

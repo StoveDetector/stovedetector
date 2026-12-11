@@ -1,0 +1,278 @@
+// Pure C++11 implementation of sd::ThermalObserver (O(1), zero heap).
+// Pure math, zero heap, verified against Python by esp32/test/thermal_observer/run.py.
+#include "thermal_observer.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace sd {
+
+ThermalObserver::ThermalObserver(const ObserverConfig& c)
+    : cfg(c), room_temp_c(c.room_temp_c), hot_off_time(-(c.hot_off_delay + 1.0)) {}
+
+double ThermalObserver::logExcess(double t) const {
+    return std::log(std::max(cfg.min_excess_c, t - room_temp_c));
+}
+
+void ThermalObserver::initState(double t, double now, double room) {
+    if (room > -1e8) room_temp_c = room;
+    temp = t;
+    timer_start = 0.0;
+    latched = false;
+    resetEstimator(t, now);
+    if (t >= cfg.hot_threshold) {
+        hot_off_time = 0.0;
+    } else {
+        hot_off_time = -(cfg.hot_off_delay + 1.0);
+    }
+}
+
+void ThermalObserver::resetEstimator(double t, double now) {
+    cooling = false;
+    has_smooth = true;
+    slew_c = t;
+    smooth_c = t;
+    peak_c = t;
+    source_gap_age = -1.0;
+    last_time = now;
+    s0 = s1 = s2 = sy = ssy = 0.0;
+    rate_per_s = 0.0;
+    y_hat = logExcess(t);
+    cycle_extreme = t;
+    cycle_up = false;
+    cycle_age = std::numeric_limits<double>::infinity();
+    active_heat = false;
+}
+
+bool ThermalObserver::computeHot(double now) {
+    if (temp >= cfg.hot_threshold) {
+        hot_off_time = 0.0;
+        return true;
+    }
+    if (hot_off_time == 0.0) {
+        hot_off_time = now;
+    }
+    return (now - hot_off_time) < cfg.hot_off_delay;
+}
+
+void ThermalObserver::rebase(double t, double now) {
+    temp = t;
+    resetEstimator(t, now);
+}
+
+void ThermalObserver::resetTimer(double now) {
+    timer_start = now;
+    latched = false;
+}
+
+void ThermalObserver::restoreElapsed(double elapsed, double now, const ObserverCarryState* carry) {
+    timer_start = now - std::max(0.0, elapsed);
+    latched = false;
+    if (carry && carry->valid) {
+        s0 = carry->s0;
+        s1 = carry->s1;
+        s2 = carry->s2;
+        sy = carry->sy;
+        ssy = carry->ssy;
+        smooth_c = carry->smooth_c;
+        slew_c = carry->slew_c;
+        peak_c = carry->peak_c;
+        has_smooth = true;
+        cycle_extreme = carry->cycle_extreme;
+        cycle_age = carry->cycle_age;
+        cycle_up = carry->cycle_up != 0;
+        source_gap_age = carry->source_gap_age;
+        last_time = now;
+        latched = carry->latched != 0;
+        cooling = latched ? false : (carry->cooling != 0);
+        solveRls();
+    } else {
+        cooling = false;
+        if (elapsed >= cfg.duration) latched = true;
+    }
+}
+
+ObserverCarryState ThermalObserver::carryState() const {
+    ObserverCarryState c{};
+    c.s0 = s0;
+    c.s1 = s1;
+    c.s2 = s2;
+    c.sy = sy;
+    c.ssy = ssy;
+    c.smooth_c = smooth_c;
+    c.slew_c = slew_c;
+    c.peak_c = peak_c;
+    c.cycle_extreme = cycle_extreme;
+    c.cycle_age = cycle_age;
+    c.source_gap_age = source_gap_age;
+    c.cycle_up = cycle_up ? 1u : 0u;
+    c.cooling = cooling ? 1u : 0u;
+    c.latched = latched ? 1u : 0u;
+    c.valid = (isRunning() && has_smooth) ? 1u : 0u;
+    return c;
+}
+
+void ThermalObserver::solveRls() {
+    const double det = s0 * s2 - s1 * s1;
+    if (s0 >= cfg.min_obs_weight && det > 1e-9) {
+        rate_per_s = (s0 * ssy - s1 * sy) / det;
+        y_hat = (s2 * sy - s1 * ssy) / det;
+    } else {
+        rate_per_s = 0.0;
+        y_hat = logExcess(smooth_c);
+    }
+}
+
+void ThermalObserver::update(double t, double now, double room) {
+    if (room > -1e8) room_temp_c = room;
+    temp = t;
+    const bool is_hot = computeHot(now);
+
+    if (is_hot && timer_start == 0.0) {
+        timer_start = now;
+        latched = false;
+        resetEstimator(t, now);
+    } else if (!is_hot) {
+        timer_start = 0.0;
+        latched = false;
+        cooling = false;
+        return;
+    }
+
+    if (t < cfg.hot_threshold) {
+        if (timer_start > 0.0 && !cooling && (now - timer_start) >= cfg.duration) {
+            latched = true;
+        }
+        return;
+    }
+
+    const double dt = std::max(0.0, now - last_time);
+    last_time = now;
+    cycle_age += dt;
+
+    // Stage 1: slew limit + EMA + sustained source-step rebase
+    if (!has_smooth) {
+        has_smooth = true;
+        slew_c = t;
+        smooth_c = t;
+        peak_c = t;
+    } else if (dt > 0.0) {
+        const double step_lim = cfg.slew_limit_c_s * dt;
+        slew_c = std::min(std::max(t, slew_c - step_lim), slew_c + step_lim);
+        const double alpha_s = 1.0 - std::exp(-dt / cfg.smooth_tc_s);
+        smooth_c += alpha_s * (slew_c - smooth_c);
+    }
+
+    const double ramp = cfg.slew_limit_c_s * cfg.smooth_tc_s;
+    if (slew_c - t > ramp) {
+        source_gap_age = source_gap_age >= 0.0 ? source_gap_age + dt : 0.0;
+    } else {
+        source_gap_age = -1.0;
+    }
+    if (source_gap_age >= cfg.smooth_tc_s && (smooth_c - slew_c) >= ramp * (1.0 - std::exp(-1.0))) {
+        rebase(t, now);
+        if ((now - timer_start) >= cfg.duration) latched = true;
+        return;
+    }
+
+    const double smooth = smooth_c;
+    if (smooth > peak_c) peak_c = smooth;
+
+    // Stage 2: shift-invariant EW-RLS on y = ln(T_smooth - T_room)
+    if (dt > 0.0) {
+        const double gamma = std::exp(-dt / cfg.window_s);
+        const double s0p = gamma * s0;
+        const double s1p = gamma * (s1 - dt * s0);
+        const double s2p = gamma * (s2 - 2.0 * dt * s1 + dt * dt * s0);
+        const double syp = gamma * sy;
+        const double ssyp = gamma * (ssy - dt * sy);
+
+        const double w = 1.0 - gamma;
+        const double y = logExcess(smooth);
+        s0 = s0p + w;
+        s1 = s1p;
+        s2 = s2p;
+        sy = syp + w * y;
+        ssy = ssyp;
+        solveRls();
+    }
+
+    // Stage 3: repeated active-heating oscillation detector
+    bool repeated_heat = false;
+    if (cycle_up) {
+        cycle_extreme = std::max(cycle_extreme, smooth);
+        if (cycle_extreme - smooth >= cfg.osc_margin_c) {
+            cycle_up = false;
+            cycle_extreme = smooth;
+        }
+    } else {
+        cycle_extreme = std::min(cycle_extreme, smooth);
+        if (smooth - cycle_extreme >= cfg.osc_margin_c) {
+            repeated_heat = cycle_age <= cfg.osc_horizon_s;
+            cycle_age = 0.0;
+            cycle_up = true;
+            cycle_extreme = smooth;
+        }
+    }
+
+    if (repeated_heat) {
+        active_heat = true;
+        cooling = false;
+        peak_c = smooth;
+        s0 = s1 = s2 = sy = ssy = 0.0;
+        rate_per_s = 0.0;
+    } else if (active_heat && cycle_age > cfg.osc_horizon_s) {
+        active_heat = false;
+    }
+
+    if (latched) {
+        cooling = false;
+        return;
+    }
+
+    const double engage_rate = -1.0 / cfg.max_cool_tau_s;
+    const double release_rate = -1.0 / cfg.release_cool_tau_s;
+    const bool dropped_enough = (peak_c - smooth) >= cfg.min_cool_drop_c;
+
+    if (active_heat) {
+        cooling = false;
+    } else if (!cooling) {
+        if (dropped_enough && rate_per_s <= engage_rate) cooling = true;
+    } else {
+        if (rate_per_s >= release_rate || (peak_c - smooth) < (cfg.min_cool_drop_c * 0.5)) {
+            cooling = false;
+            peak_c = smooth;
+        }
+    }
+
+    if (timer_start > 0.0 && !cooling && (now - timer_start) >= cfg.duration) {
+        latched = true;
+    }
+}
+
+Phase ThermalObserver::phase() const {
+    if (timer_start <= 0.0) return Phase::Idle;
+    if (latched) return Phase::Alarm;
+    if (cooling) return Phase::Cooling;
+    return Phase::Watching;
+}
+
+double ThermalObserver::timerRemaining(double now) const {
+    if (timer_start <= 0.0) return -1.0;
+    return std::max(0.0, cfg.duration - (now - timer_start));
+}
+
+ObserverTelemetry ThermalObserver::telemetry(double now) const {
+    ObserverTelemetry t{};
+    t.phase = phase();
+    t.excess_c = smooth_c - room_temp_c;
+    t.rate_per_s = rate_per_s;
+    t.tau_est_s = (rate_per_s < -1e-7) ? (-1.0 / rate_per_s) : std::numeric_limits<double>::infinity();
+    t.drop_from_peak_c = std::max(0.0, peak_c - smooth_c);
+    t.active_heat = active_heat;
+    t.elapsed_s = (timer_start > 0.0) ? (now - timer_start) : 0.0;
+    t.remaining_s = timerRemaining(now);
+    return t;
+}
+
+}  // namespace sd
