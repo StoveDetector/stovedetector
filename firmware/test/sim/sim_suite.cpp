@@ -1135,8 +1135,19 @@ std::vector<DomeSceneSummary> runDomeSweep(unsigned num_threads) {
         defs.push_back(d);
     }
 
-    const std::vector<double> elevs = {20.0, 32.0, 45.0, 58.0, 72.0, 85.0};
-    constexpr int kAzCount = 12;
+    // Equal-solid-angle (cosine-weighted) hemisphere grid: dense near horizon where
+    // parallax/occlusion changes rapidly, sparse near zenith where FOV barely changes (31 pts vs 72).
+    struct ElevBandSpec {
+        double elev_deg;
+        int az_count;
+    };
+    const std::vector<ElevBandSpec> band_specs = {
+        {20.0, 12},
+        {35.0, 8},
+        {52.0, 6},
+        {70.0, 4},
+        {88.0, 1},
+    };
     constexpr double kDomeR = 0.96;
     constexpr double kDeg = 3.14159265358979323846 / 180.0;
 
@@ -1144,11 +1155,14 @@ std::vector<DomeSceneSummary> runDomeSweep(unsigned num_threads) {
         size_t def_idx;
         size_t band_idx;
         int az_idx;
+        int az_count;
     };
     std::vector<DomeJob> jobs;
     for (size_t di = 0; di < defs.size(); ++di) {
-        for (size_t bi = 0; bi < elevs.size(); ++bi) {
-            for (int ai = 0; ai < kAzCount; ++ai) jobs.push_back({di, bi, ai});
+        for (size_t bi = 0; bi < band_specs.size(); ++bi) {
+            for (int ai = 0; ai < band_specs[bi].az_count; ++ai) {
+                jobs.push_back({di, bi, ai, band_specs[bi].az_count});
+            }
         }
     }
 
@@ -1164,8 +1178,8 @@ std::vector<DomeSceneSummary> runDomeSweep(unsigned num_threads) {
                 const size_t ji = next_job.fetch_add(1);
                 if (ji >= jobs.size()) break;
                 const auto& j = jobs[ji];
-                const double el = elevs[j.band_idx] * kDeg;
-                const double az = (static_cast<double>(j.az_idx) / kAzCount) * 2.0 * 3.14159265358979323846;
+                const double el = band_specs[j.band_idx].elev_deg * kDeg;
+                const double az = (static_cast<double>(j.az_idx) / j.az_count) * 2.0 * 3.14159265358979323846;
                 sim::CameraMount cam;
                 cam.name = "dome";
                 const double raw_y = kDomeR * std::cos(el) * std::sin(az);
@@ -1189,8 +1203,8 @@ std::vector<DomeSceneSummary> runDomeSweep(unsigned num_threads) {
     for (size_t di = 0; di < defs.size(); ++di) {
         out[di].scene_id = defs[di].id;
         out[di].label = defs[di].label;
-        out[di].bands.resize(elevs.size());
-        for (size_t bi = 0; bi < elevs.size(); ++bi) out[di].bands[bi].elev_deg = elevs[bi];
+        out[di].bands.resize(band_specs.size());
+        for (size_t bi = 0; bi < band_specs.size(); ++bi) out[di].bands[bi].elev_deg = band_specs[bi].elev_deg;
     }
 
     for (size_t ji = 0; ji < jobs.size(); ++ji) {
@@ -1221,23 +1235,23 @@ std::vector<DomeSceneSummary> runDomeSweep(unsigned num_threads) {
             sc.passed = (sc.hot65_pts == sc.total_pts);
             sc.note = sc.passed ? "100% hemisphere visibility (>=65C)" : "Unexpected blind spot on unobstructed burner";
         } else if (sc.scene_id == "tall_pot_occlusion") {
-            // High elevations (>=58 deg) must be 100% clear; low elevations (<=32 deg) must show real occlusion shadow
+            // High elevations (>=52 deg) must be 100% clear; low elevations (<=35 deg) must show real occlusion shadow
             bool high_clear = true;
             bool low_shadow = false;
             for (const auto& b : sc.bands) {
-                if (b.elev_deg >= 58.0 && b.hot65 < b.total) high_clear = false;
-                if (b.elev_deg <= 32.0 && b.hot65 < b.total) low_shadow = true;
+                if (b.elev_deg >= 52.0 && b.hot65 < b.total) high_clear = false;
+                if (b.elev_deg <= 35.0 && b.hot65 < b.total) low_shadow = true;
             }
             sc.passed = high_clear && low_shadow;
-            sc.note = sc.passed ? "100% clear at >=58 deg elev; 3D shadow band confirmed at <=32 deg"
+            sc.note = sc.passed ? "100% clear at >=52 deg elev; 3D shadow band confirmed at <=35 deg"
                                 : "Unexpected overhead occlusion or missing low-angle shadow";
         } else if (sc.scene_id == "stainless_steel") {
             bool high_clear = true;
             for (const auto& b : sc.bands) {
-                if (b.elev_deg >= 58.0 && b.hot65 < b.total) high_clear = false;
+                if (b.elev_deg >= 52.0 && b.hot65 < b.total) high_clear = false;
             }
             sc.passed = (sc.low38_pts == sc.total_pts) && high_clear;
-            sc.note = sc.passed ? "100% dome visible at 38C threshold; 100% clear at >=58 deg (65C)"
+            sc.note = sc.passed ? "100% dome visible at 38C threshold; 100% clear at >=52 deg (65C)"
                                 : "Failed stainless emissivity coverage threshold";
         }
     }
@@ -1295,9 +1309,16 @@ void writeSummaryMarkdown(const std::string& path, const std::vector<sim::Camera
     }
 
     if (!dome.empty()) {
-        out << "\n#### Hemisphere Dome Coverage Sweep (72 points/scene, R = 0.96 m, 110°×75° BAA)\n\n";
-        out << "| Scene | >= 65°C Coverage | >= 38°C Coverage | 20° | 32° | 45° | 58° | 72° | 85° | Status |\n";
-        out << "|---|---:|---:|---:|---:|---:|---:|---:|---:|---|\n";
+        const int pts = dome[0].total_pts;
+        out << "\n#### Hemisphere Dome Coverage Sweep (" << pts
+            << " equal-area angles/scene, R = 0.96 m, 110°×75° BAA)\n\n";
+        out << "| Scene | >= 65°C Coverage | >= 38°C Coverage |";
+        for (const auto& b : dome[0].bands) {
+            out << " " << static_cast<int>(std::round(b.elev_deg)) << "° (" << b.total << ") |";
+        }
+        out << " Status |\n|---|---:|---:|";
+        for (size_t i = 0; i < dome[0].bands.size(); ++i) out << "---:|";
+        out << "---|\n";
         for (const auto& d : dome) {
             const double p65 = 100.0 * d.hot65_pts / std::max(1, d.total_pts);
             const double p38 = 100.0 * d.low38_pts / std::max(1, d.total_pts);
@@ -1465,8 +1486,9 @@ int main(int argc, char** argv) {
                             100.0 * d.low38_pts / std::max(1, d.total_pts), d.note.c_str());
             }
         }
-        std::printf("PASS %zu/%zu hemisphere dome coverage sweeps (72 angles/scene, %u thread%s)\n",
-                    dome_results.size() - static_cast<size_t>(dome_failed), dome_results.size(), jobs,
+        const int pts = dome_results.empty() ? 0 : dome_results[0].total_pts;
+        std::printf("PASS %zu/%zu hemisphere dome coverage sweeps (%d equal-area angles/scene, %u thread%s)\n",
+                    dome_results.size() - static_cast<size_t>(dome_failed), dome_results.size(), pts, jobs,
                     jobs == 1 ? "" : "s");
     }
 
