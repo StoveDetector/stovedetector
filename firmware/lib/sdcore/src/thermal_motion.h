@@ -12,7 +12,7 @@ namespace sd {
 struct MotionConfig {
     float body_min = 32.0f;
     float body_max = 40.0f;
-    float transient_min = 2.5f;
+    float transient_min = 2.8f;
     bool use_spatial_filter = false;
     int min_pixels = 2;
     double displacement_px = 2.0;
@@ -24,7 +24,7 @@ struct MotionConfig {
     // appliance vents) while passing monotonic human body edges intact.
     // Set flutter_max <= 0 to disable.
     float flutter_alpha = 1.0f / 60.0f;  // EMA smoothing (~15 s tau at 4 Hz)
-    float flutter_max = 0.16f;           // °C reversal EMA above which a pixel is excluded
+    float flutter_max = 0.12f;           // °C reversal EMA above which a pixel is excluded
 };
 
 class ThermalMotionDetector {
@@ -46,13 +46,15 @@ public:
 private:
     MotionConfig cfg_;
     int seen_ = 0;
-    float raw_prev_[kPixels];   // 2-tap Nyquist notch: smooth[n] = 0.5 * (frame[n] + raw_prev_)
-    float prev_[kPixels];
-    float prev_delta_[kPixels]; // previous smoothed per-pixel delta for sign-reversal flutter
+    float raw_prev_[kPixels];   // 2-tap Nyquist notch: sm[n] = 0.5 * (frame[n] + raw_prev_)
+    float prev_[kPixels];       // sm[n-1]
+    float prev2_[kPixels];      // sm[n-2] (4-tap Haar diff: sm[n] - sm[n-2] preserves 100% step gain)
+    float prev_delta_[kPixels]; // previous 1-frame smoothed delta for sign-reversal flutter
     float flutter_[kPixels];    // EMA of back-to-back sign-reversal magnitude (°C)
     // Scratch buffers kept in the object (static BSS on ESP32) so update() puts
     // zero frame-sized arrays on the safety task's stack.
     float delta_buf_[kPixels];
+    float d1_buf_[kPixels];
     bool body_buf_[kPixels];
     // Ring buffer of recent centroids (deque(maxlen=history)).
     double hist_r_[16], hist_c_[16];

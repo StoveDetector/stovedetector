@@ -125,6 +125,53 @@ bool maskedMax(const float* frame, const bool* mask, float* out_temp, int* out_r
     return true;
 }
 
+bool SecondaryHotSpot::find(const float* frame, const bool* mask, int r1, int c1,
+                            float cut_c, int min_dist_px, float* out_temp, int* out_row, int* out_col) {
+    if (r1 < 0 || r1 >= kRows || c1 < 0 || c1 >= kCols) return false;
+    std::fill(vis_, vis_ + kPixels, false);
+    int head = 0, tail = 0;
+    const uint16_t start = static_cast<uint16_t>(r1 * kCols + c1);
+    vis_[start] = true;
+    queue_[tail++] = start;
+    while (head < tail) {
+        const int idx = queue_[head++];
+        const int r = idx / kCols;
+        const int c = idx % kCols;
+        for (int dr = -1; dr <= 1; ++dr) {
+            const int nr = r + dr;
+            if (nr < 0 || nr >= kRows) continue;
+            for (int dc = -1; dc <= 1; ++dc) {
+                const int nc = c + dc;
+                if (nc < 0 || nc >= kCols) continue;
+                const int nidx = nr * kCols + nc;
+                if (vis_[nidx] || (mask && mask[nidx])) continue;
+                if (frame[nidx] >= cut_c) {
+                    vis_[nidx] = true;
+                    queue_[tail++] = static_cast<uint16_t>(nidx);
+                }
+            }
+        }
+    }
+    const int min_d2 = min_dist_px * min_dist_px;
+    int best = -1;
+    float best_val = -std::numeric_limits<float>::infinity();
+    for (int i = 0; i < kPixels; ++i) {
+        if (vis_[i] || (mask && mask[i])) continue;
+        const int dr = (i / kCols) - r1;
+        const int dc = (i % kCols) - c1;
+        if (dr * dr + dc * dc < min_d2) continue;
+        if (best < 0 || frame[i] > best_val) {
+            best = i;
+            best_val = frame[i];
+        }
+    }
+    if (best < 0 || !std::isfinite(best_val)) return false;
+    *out_temp = best_val;
+    *out_row = best / kCols;
+    *out_col = best % kCols;
+    return true;
+}
+
 bool MaskGuard::update(const float* frame, const bool* mask, double now, float* out_temp, int* out_row,
                        int* out_col) {
     float masked_hot = -std::numeric_limits<float>::infinity();

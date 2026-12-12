@@ -35,6 +35,7 @@ void ThermalObserver::resetEstimator(double t, double now) {
     slew_c = t;
     smooth_c = t;
     peak_c = t;
+    cool_trough_c = t;
     source_gap_age = -1.0;
     last_time = now;
     s0 = s1 = s2 = sy = ssy = 0.0;
@@ -96,6 +97,7 @@ void ThermalObserver::restoreElapsed(double elapsed, double now, const ObserverC
         smooth_c = carry->smooth_c;
         slew_c = carry->slew_c;
         peak_c = carry->peak_c;
+        cool_trough_c = carry->smooth_c;
         has_smooth = true;
         cycle_extreme = carry->cycle_extreme;
         cycle_age = carry->cycle_age;
@@ -178,6 +180,7 @@ void ThermalObserver::update(double t, double now, double room) {
         slew_c = t;
         smooth_c = t;
         peak_c = t;
+        cool_trough_c = t;
     } else if (dt > 0.0) {
         const double step_lim = cfg.slew_limit_c_s * dt;
         slew_c = std::min(std::max(t, slew_c - step_lim), slew_c + step_lim);
@@ -259,11 +262,20 @@ void ThermalObserver::update(double t, double now, double room) {
     if (active_heat) {
         cooling = false;
     } else if (!cooling) {
-        if (dropped_enough && rate_per_s <= engage_rate) cooling = true;
+        if (dropped_enough && rate_per_s <= engage_rate) {
+            cooling = true;
+            cool_trough_c = smooth;
+        }
     } else {
-        if (rate_per_s >= release_rate || (peak_c - smooth) < (cfg.min_cool_drop_c * 0.5)) {
+        if (smooth < cool_trough_c) cool_trough_c = smooth;
+        const bool reheated = cfg.reheat_release_c > 0.0 && (smooth - cool_trough_c) >= cfg.reheat_release_c;
+        if (reheated || rate_per_s >= release_rate || (peak_c - smooth) < (cfg.min_cool_drop_c * 0.5)) {
             cooling = false;
             peak_c = smooth;
+            if (reheated) {
+                s0 = s1 = s2 = sy = ssy = 0.0;
+                rate_per_s = 0.0;
+            }
         }
     }
 

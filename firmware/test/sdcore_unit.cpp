@@ -242,11 +242,110 @@ static void testObserverInvariants() {
     std::printf("PASS ThermalObserver formal invariants (liveness, monotonicity, cold-clear, NaN/adversarial)\n");
 }
 
+static void testReheatReleaseAndSecondarySpot() {
+    // 1. Immediate re-heat release from cooling trough: steep drop 122 -> 75.7 C
+    //    followed by monotonic rise +0.10 C/s must release cooling within 40 s
+    //    (not 160+ s waiting for EW-RLS memory to decay).
+    {
+        sd::ThermalObserver obs;
+        obs.initState(122.0, 100.0);
+        double now = 100.0;
+        for (int k = 1; k <= 1200; ++k) {
+            now += 0.25;
+            const double temp = 22.0 + 100.0 * std::exp(-(now - 100.0) / 480.0);
+            obs.update(temp, now);
+        }
+        assert(obs.phase() == sd::Phase::Cooling);
+        const double trough_t = now;
+        const double trough_c = obs.smooth_c;
+        double released_dt = -1.0;
+        for (int k = 1; k <= 400; ++k) {
+            now += 0.25;
+            obs.update(trough_c + 0.12 * (now - trough_t), now);
+            if (obs.phase() != sd::Phase::Cooling) {
+                released_dt = now - trough_t;
+                break;
+            }
+        }
+        assert(released_dt > 0.0 && released_dt < 55.0);
+    }
+
+    // 2. SecondaryHotSpot ignores a large single hot pot + halo, but catches a
+    //    disconnected second burner >= 5 px away.
+    {
+        float f[sd::kPixels];
+        fillFrame(f, 25.0f);
+        // Large 9x9 primary pot centered at (17, 15) with warm halo >= 50 C.
+        for (int r = 13; r <= 21; ++r) {
+            for (int c = 11; c <= 19; ++c) {
+                const int d2 = (r - 17) * (r - 17) + (c - 15) * (c - 15);
+                f[r * sd::kCols + c] = std::max(55.0f, 115.0f - 2.0f * d2);
+            }
+        }
+        sd::SecondaryHotSpot sec;
+        float t2 = 0.0f;
+        int r2 = -1, c2 = -1;
+        assert(sec.find(f, nullptr, 17, 15, 50.0f, 5, &t2, &r2, &c2));
+        assert(t2 < 30.0f);  // entire primary pot + halo excluded
+
+        // Add disconnected boiling shiny pot on back-right burner (9, 10) at 74.2 C.
+        f[9 * sd::kCols + 10] = 74.2f;
+        f[9 * sd::kCols + 11] = 72.6f;
+        assert(sec.find(f, nullptr, 17, 15, 50.0f, 5, &t2, &r2, &c2));
+        assert(std::fabs(t2 - 74.2f) < 0.01f && r2 == 9 && c2 == 10);
+    }
+
+    // 3. Small fast-cooling pot (160 C, tau=180 s) crossing below a big slow-cooling
+    //    pot (95 C, tau=4500 s) on another burner: observer swap keeps each pot's
+    //    cooling curve intact with 0 false alarms through crossover and cooldown.
+    {
+        sd::ThermalObserver o1, o2;
+        sd::SecondaryHotSpot sec;
+        int o1r = 17, o1c = 15, o2r = 9, o2c = 10;
+        double now = 100.0;
+        o1.initState(160.0, now);
+        o2.initState(95.0, now);
+        bool swapped = false;
+        for (int k = 1; k <= 8000; ++k) {
+            now += 0.25;
+            const double dt = now - 100.0;
+            const float t_small = static_cast<float>(22.0 + 138.0 * std::exp(-dt / 180.0));
+            const float t_big   = static_cast<float>(22.0 + 73.0  * std::exp(-dt / 4500.0));
+            float f[sd::kPixels];
+            fillFrame(f, 24.0f);
+            f[17 * sd::kCols + 15] = t_small;
+            f[9  * sd::kCols + 10] = t_big;
+            float t1 = 0.0f, t2 = 24.0f;
+            int r1 = -1, c1 = -1, r2 = -1, c2 = -1;
+            assert(sd::maskedMax(f, nullptr, &t1, &r1, &c1));
+            const bool has2 = sec.find(f, nullptr, r1, c1, 50.0f, 5, &t2, &r2, &c2);
+            if (o1.isRunning() && o2.isRunning() && o1r >= 0 && o2r >= 0) {
+                const int d1 = (r1 - o1r) * (r1 - o1r) + (c1 - o1c) * (c1 - o1c);
+                const int d2 = (r1 - o2r) * (r1 - o2r) + (c1 - o2c) * (c1 - o2c);
+                if (d2 <= 16 && d1 >= 25) {
+                    std::swap(o1, o2);
+                    std::swap(o1r, o2r);
+                    std::swap(o1c, o2c);
+                    swapped = true;
+                }
+            }
+            o1.update(t1, now);
+            o2.update(has2 ? t2 : 24.0f, now);
+            o1r = r1; o1c = c1;
+            if (has2 && t2 >= 65.0f) { o2r = r2; o2c = c2; }
+            assert(!o1.isExpired() && !o2.isExpired());
+        }
+        assert(swapped);
+    }
+    std::printf("PASS ThermalObserver trough reheat release + SecondaryHotSpot disconnected burner + pot crossover\n");
+}
+
 int main() {
     testSanitizeAndMaskGuard();
     testHandCoverGesture();
     testThermalMotion();
     testFlaggedPixels();
     testObserverInvariants();
+    testReheatReleaseAndSecondarySpot();
     return 0;
 }

@@ -1,6 +1,6 @@
 {
   "name": "sdcore",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Allocation-free C++11 thermal stove safety observer (EW-RLS cooling detector, frame sanitizer, MaskGuard, thermal motion, and hand-cover gesture).",
   "keywords": ["esp32", "mlx90640", "thermal", "control-systems", "safety", "stove"],
   "license": "MIT",

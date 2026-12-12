@@ -43,6 +43,20 @@ inline int maskedCount(const std::vector<MaskRect>& rects) { return maskedCount(
 // Hottest unmasked pixel. Returns false when every pixel is masked (Python: nan).
 bool maskedMax(const float* frame, const bool* mask, float* out_temp, int* out_row, int* out_col);
 
+// Hottest unmasked pixel outside the primary hot spot's connected island
+// (>= cut_c) and at least min_dist_px away from (r1, c1), so a hotter cooling
+// burner never masks a cooler active burner on another spot. Scratch arrays
+// live in the object (static BSS on ESP32): zero heap, zero stack.
+class SecondaryHotSpot {
+public:
+    bool find(const float* frame, const bool* mask, int r1, int c1,
+              float cut_c, int min_dist_px, float* out_temp, int* out_row, int* out_col);
+
+private:
+    uint16_t queue_[kPixels];
+    bool vis_[kPixels];
+};
+
 // The frame's median pixel: "the room" for the oven watch (OvenWatch, OvenRule)
 // and the long-warm notice. Allocation-free (a frame-sized copy on the stack).
 float frameMedian(const float* frame);

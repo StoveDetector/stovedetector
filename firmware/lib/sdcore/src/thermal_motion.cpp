@@ -27,9 +27,13 @@ void ThermalMotionDetector::pushHistory(double r, double c) {
 }
 
 bool ThermalMotionDetector::update(const float* frame) {
-    // 2-tap Nyquist notch [0.5, 0.5]: places an exact zero at fs/2 (cancelling
-    // MLX90640 alternating chessboard sub-page flicker and cutting cold-pixel
-    // delta noise by ~50%) while passing slow human motion (< 0.4 Hz) intact.
+    // 4-tap Haar difference on 2-tap Nyquist-notched frames:
+    //   sm[n] = 0.5 * (frame[n] + frame[n-1])
+    //   d[n]  = sm[n] - sm[n-2] = 0.5*(x[n] + x[n-1]) - 0.5*(x[n-2] + x[n-3])
+    // Places an exact zero at fs/2 (cancelling MLX90640 sub-page chessboard
+    // flicker) and cuts white noise by 30% vs raw diffs while preserving 100%
+    // step-edge gain (unlike 1-step sm[n]-sm[n-1], which halved low-contrast
+    // hand steps on warmed ~30 C cooktops).
     if (seen_ == 0) {
         std::copy(frame, frame + kPixels, raw_prev_);
         seen_ = 1;
@@ -37,14 +41,23 @@ bool ThermalMotionDetector::update(const float* frame) {
     }
     if (seen_ == 1) {
         for (int i = 0; i < kPixels; ++i) {
-            prev_[i] = 0.5f * (frame[i] + raw_prev_[i]);
+            prev2_[i] = 0.5f * (frame[i] + raw_prev_[i]);
             raw_prev_[i] = frame[i];
         }
         seen_ = 2;
         return false;
     }
+    if (seen_ == 2) {
+        for (int i = 0; i < kPixels; ++i) {
+            prev_[i] = 0.5f * (frame[i] + raw_prev_[i]);
+            raw_prev_[i] = frame[i];
+        }
+        seen_ = 3;
+        return false;
+    }
 
     float* const delta = delta_buf_;
+    float* const d1_arr = d1_buf_;
     bool* const body = body_buf_;
     bool any_in_band = false;
     float peak_dt = 0.0f;
@@ -57,17 +70,20 @@ bool ThermalMotionDetector::update(const float* frame) {
         const float raw = frame[i];
         const float cur = 0.5f * (raw + raw_prev_[i]);
         raw_prev_[i] = raw;
-        const float prev = prev_[i];
+        const float prev1 = prev_[i];
+        const float prev2 = prev2_[i];
+        prev2_[i] = prev1;
         prev_[i] = cur;
-        const float d = cur - prev;  // float32 arithmetic, as numpy
+        const float d = cur - prev2;  // 4-tap Haar step (full step gain, exact Nyquist zero)
         delta[i] = d;
+        d1_arr[i] = cur - prev1;      // 1-frame smoothed delta for high-freq flutter EMA
         const bool in_band = (cur >= cfg_.body_min && cur <= cfg_.body_max) ||
-                             (prev >= cfg_.body_min && prev <= cfg_.body_max);
+                             (prev2 >= cfg_.body_min && prev2 <= cfg_.body_max);
         const bool transient = std::fabs(d) >= cfg_.transient_min;
         if (transient) ++transients;
-        // A pixel at cooktop heat in either frame shows the cooktop, not a
+        // A pixel at cooktop heat in either endpoint shows the cooktop, not a
         // person, whatever changed there (see the Python).
-        const bool hot = cur > cfg_.hot_max || prev > cfg_.hot_max;
+        const bool hot = cur > cfg_.hot_max || prev2 > cfg_.hot_max;
         body[i] = cfg_.use_spatial_filter ? (in_band && transient) : transient;
         if (body[i] && hot) {
             ++excluded;
@@ -89,17 +105,17 @@ bool ThermalMotionDetector::update(const float* frame) {
         excluded = 0;
     } else {
         // Update per-pixel high-frequency flutter EMA on valid frames only.
-        // Back-to-back sign reversals (d * prev_delta < 0) are zero on monotonic
-        // human entry/exit edges, but build up rapidly on turbulent steam,
-        // hood-fan drafts, and hot-air vent plumes.
+        // Back-to-back sign reversals on 1-frame smoothed delta (d1 * prev_delta < 0)
+        // are near zero on monotonic human entry/exit edges, but build up rapidly
+        // on turbulent steam, hood-fan drafts, and hot-air vent plumes.
         const float alpha = cfg_.flutter_alpha;
         const bool gate_on = cfg_.flutter_max > 0.0f;
         for (int i = 0; i < kPixels; ++i) {
-            const float d = delta[i];
+            const float d1 = d1_arr[i];
             const float pd = prev_delta_[i];
-            const float rev = (d * pd < 0.0f) ? std::min(std::fabs(d), std::fabs(pd)) : 0.0f;
+            const float rev = (d1 * pd < 0.0f) ? std::min(std::fabs(d1), std::fabs(pd)) : 0.0f;
             flutter_[i] += alpha * (rev - flutter_[i]);
-            prev_delta_[i] = d;
+            prev_delta_[i] = d1;
             if (body[i]) {
                 if (gate_on && flutter_[i] >= cfg_.flutter_max) {
                     ++flutter_excluded;
