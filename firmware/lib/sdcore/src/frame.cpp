@@ -374,31 +374,38 @@ void HotSpotTracker::update(const float* frame, const bool* mask, bool single_on
                        ? findPeaks(frame, mask, floor_c, 5, 3.0f, peaks, kMaxHotSpots, forced)
                        : 0;
 
-    // Greedy nearest-peak matching within 5 px (d2 <= 25) keeps each observer
-    // locked onto its physical burner across temperature crossovers and seepage.
+    // Pass 1: greedily match live hot tracks within 5 px (d2 <= 25) so a cold/dying
+    // track cannot steal a peak from an actively hot burner (then Pass 2 reconnects
+    // recovering cold/occluded tracks within 3 px -> d2 <= 9).
     int match_pk[kMaxHotSpots];
     for (int k = 0; k < kMaxHotSpots; ++k) match_pk[k] = -1;
     bool pk_used[kMaxHotSpots] = {};
-    for (int pass = 0; pass < kMaxHotSpots; ++pass) {
-        int best_k = -1, best_p = -1, best_d2 = 26;
-        for (int k = 0; k < kMaxHotSpots; ++k) {
-            if (!active_[k] || match_pk[k] >= 0 || r_[k] < 0 || c_[k] < 0) continue;
-            for (int p = 0; p < np; ++p) {
-                if (pk_used[p]) continue;
-                const int dr = peaks[p].row - r_[k];
-                const int dc = peaks[p].col - c_[k];
-                const int d2 = dr * dr + dc * dc;
-                if (d2 < best_d2) {
-                    best_d2 = d2;
-                    best_k = k;
-                    best_p = p;
+    auto matchStage = [&](bool hot_stage, int max_d2_excl) {
+        for (int pass = 0; pass < kMaxHotSpots; ++pass) {
+            int best_k = -1, best_p = -1, best_d2 = max_d2_excl;
+            for (int k = 0; k < kMaxHotSpots; ++k) {
+                if (!active_[k] || match_pk[k] >= 0 || r_[k] < 0 || c_[k] < 0) continue;
+                const bool is_hot = obs_[k].temp >= obs_[k].cfg.hot_threshold;
+                if (is_hot != hot_stage) continue;
+                for (int p = 0; p < np; ++p) {
+                    if (pk_used[p]) continue;
+                    const int dr = peaks[p].row - r_[k];
+                    const int dc = peaks[p].col - c_[k];
+                    const int d2 = dr * dr + dc * dc;
+                    if (d2 < best_d2) {
+                        best_d2 = d2;
+                        best_k = k;
+                        best_p = p;
+                    }
                 }
             }
+            if (best_k < 0) break;
+            match_pk[best_k] = best_p;
+            pk_used[best_p] = true;
         }
-        if (best_k < 0) break;
-        match_pk[best_k] = best_p;
-        pk_used[best_p] = true;
-    }
+    };
+    matchStage(true, 26);
+    matchStage(false, 10);
 
     // Spawn free track slots for any newly hot unmatched peak.
     for (int p = 0; p < np; ++p) {
