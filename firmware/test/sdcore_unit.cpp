@@ -592,7 +592,41 @@ static void testRealHardwareFrameCubes(const std::string& frames_dir) {
         assert(slow_eta_post_crossover > 700.0);
     }
 
-    std::printf("PASS 5/5 real 24x32 MLX90640 frame-cube regressions (steam rejection, cool hand wave, 2-burner isolation, 2-pot crossover)\n");
+    // 5. Real multi-pot movement + wide-pan cooldown clip (0.5 Hz, 906 frames spanning 4-pot cooking,
+    //    moving pots between burners, and cooldown down past 65 C to Idle).
+    {
+        std::vector<float> cube = loadFrameCube(frames_dir + "/multi_pot_move_cooldown.bin");
+        const size_t n_frames = cube.size() / sd::kPixels;
+        assert(n_frames >= 800);
+        sd::ObserverConfig cfg;
+        cfg.hot_threshold = 65.0;
+        cfg.duration = 300.0;
+        sd::HotSpotTracker tr(cfg);
+        int max_active = 0;
+        double peak_temp = 0.0;
+        sd::Phase last_phase = sd::Phase::Idle;
+        for (size_t f = 0; f < n_frames; ++f) {
+            float* fr = &cube[f * sd::kPixels];
+            sd::sanitizeFrame(fr);
+            const double now = 100.0 + static_cast<double>(f) * 2.0;
+            const float amb = sd::frameMedian(fr);
+            float pmax = 0.0f;
+            int pr = -1, pc = -1;
+            assert(sd::maskedMax(fr, nullptr, &pmax, &pr, &pc));
+            if (pmax > peak_temp) peak_temp = pmax;
+            tr.update(fr, nullptr, false, false, pmax, pr, pc, amb, now);
+            const auto sum = tr.summarize(now, amb);
+            assert(std::isfinite(sum.temp_c));
+            assert(sum.phase != sd::Phase::Cooling || std::isfinite(sum.cool_eta_s));
+            if (sum.active_tracks > max_active) max_active = sum.active_tracks;
+            last_phase = sum.phase;
+        }
+        assert(max_active >= 3);
+        assert(peak_temp > 200.0);
+        assert(last_phase == sd::Phase::Idle);
+    }
+
+    std::printf("PASS 6/6 real 24x32 MLX90640 frame-cube regressions (steam rejection, cool hand wave, 2-burner isolation, 2-pot crossover, multi-pot move cooldown)\n");
 }
 
 int main(int argc, char** argv) {
