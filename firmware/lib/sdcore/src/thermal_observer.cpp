@@ -21,6 +21,11 @@ void ThermalObserver::initState(double t, double now, double room) {
     timer_start = 0.0;
     carried_s = 0.0;
     latched = false;
+    onset_latched = false;
+    idle_trough_c = t;
+    onset_anchor_c = t;
+    first_raw_hot_time = 0.0;
+    raw_hot_off_time = 0.0;
     resetEstimator(t, now);
     if (t >= cfg.hot_threshold) {
         hot_off_time = 0.0;
@@ -47,8 +52,70 @@ void ThermalObserver::resetEstimator(double t, double now) {
     active_heat = false;
 }
 
+double ThermalObserver::activeThreshold() const {
+    if (onset_latched && cfg.max_heat_tau_s > 0.0 && cfg.hot_threshold > cfg.onset_floor_c) {
+        return std::min(cfg.hot_threshold, std::max(cfg.onset_floor_c - 3.0, room_temp_c + cfg.onset_excess_c - 5.0));
+    }
+    return cfg.hot_threshold;
+}
+
+void ThermalObserver::stepPreHotEstimator(double t, double now) {
+    if (cfg.max_heat_tau_s <= 0.0 || cfg.hot_threshold <= cfg.onset_floor_c + 5.0) {
+        onset_latched = false;
+        return;
+    }
+    if (!has_smooth) {
+        resetEstimator(t, now);
+        idle_trough_c = t;
+        return;
+    }
+    const double dt = std::max(0.0, now - last_time);
+    last_time = now;
+    const double ramp = cfg.slew_limit_c_s * cfg.smooth_tc_s;
+    // Sudden upward step (e.g. placing an already-hot mug/dish on a cool stove):
+    // rebase to the placed object's temperature so passive cooling never looks like active heating.
+    if (dt <= 2.5 && (t - slew_c) > (0.5 * ramp)) {
+        resetEstimator(t, now);
+        idle_trough_c = t;
+        return;
+    }
+    if (dt > 0.0) {
+        const double step_lim = cfg.slew_limit_c_s * dt;
+        slew_c = std::min(std::max(t, slew_c - step_lim), slew_c + step_lim);
+        const double alpha_s = 1.0 - std::exp(-dt / cfg.smooth_tc_s);
+        smooth_c += alpha_s * (slew_c - smooth_c);
+        if (smooth_c < idle_trough_c) {
+            idle_trough_c = smooth_c;
+        }
+
+        const double gamma = std::exp(-dt / cfg.window_s);
+        const double s0p = gamma * s0;
+        const double s1p = gamma * (s1 - dt * s0);
+        const double s2p = gamma * (s2 - 2.0 * dt * s1 + dt * dt * s0);
+        const double syp = gamma * sy;
+        const double ssyp = gamma * (ssy - dt * sy);
+
+        const double w = 1.0 - gamma;
+        const double y = logExcess(smooth_c);
+        s0 = s0p + w;
+        s1 = s1p;
+        s2 = s2p;
+        sy = syp + w * y;
+        ssy = ssyp;
+        solveRls();
+    }
+
+    const double floor_c = std::max(cfg.onset_floor_c, room_temp_c + cfg.onset_excess_c);
+    if (temp >= floor_c && smooth_c >= floor_c &&
+        (smooth_c - idle_trough_c) >= cfg.min_heat_rise_c &&
+        s0 >= cfg.min_obs_weight &&
+        rate_per_s >= (1.0 / cfg.max_heat_tau_s)) {
+        onset_latched = true;
+    }
+}
+
 bool ThermalObserver::computeHot(double now) {
-    if (temp >= cfg.hot_threshold) {
+    if (temp >= activeThreshold()) {
         hot_off_time = 0.0;
         return true;
     }
@@ -61,6 +128,11 @@ bool ThermalObserver::computeHot(double now) {
 void ThermalObserver::rebase(double t, double now) {
     if (!std::isfinite(t) || !std::isfinite(now)) return;
     temp = t;
+    onset_latched = false;
+    idle_trough_c = t;
+    onset_anchor_c = t;
+    first_raw_hot_time = (t >= cfg.hot_threshold) ? now : 0.0;
+    raw_hot_off_time = 0.0;
     resetEstimator(t, now);
 }
 
@@ -68,6 +140,9 @@ void ThermalObserver::resetTimer(double now) {
     timer_start = now;
     carried_s = 0.0;
     latched = false;
+    if (first_raw_hot_time > 0.0 && first_raw_hot_time < now) {
+        first_raw_hot_time = now;
+    }
 }
 
 void ThermalObserver::restoreElapsed(double elapsed, double now, const ObserverCarryState* carry) {
@@ -148,22 +223,64 @@ void ThermalObserver::update(double t, double now, double room) {
     if (!std::isfinite(t) || !std::isfinite(now)) return;
     if (std::isfinite(room) && room > -1e8) room_temp_c = room;
     temp = t;
+    if (t >= cfg.hot_threshold) {
+        if (first_raw_hot_time <= 0.0) first_raw_hot_time = now;
+        raw_hot_off_time = 0.0;
+    } else if (first_raw_hot_time > 0.0) {
+        if (raw_hot_off_time == 0.0) raw_hot_off_time = now;
+        if ((now - raw_hot_off_time) >= cfg.hot_off_delay) {
+            first_raw_hot_time = 0.0;
+            raw_hot_off_time = 0.0;
+        }
+    }
+    bool stepped_prehot = false;
+    if (timer_start == 0.0 && t < cfg.hot_threshold) {
+        stepPreHotEstimator(t, now);
+        stepped_prehot = true;
+    }
     const bool is_hot = computeHot(now);
 
     if (is_hot && timer_start == 0.0) {
         timer_start = now;
         carried_s = 0.0;
         latched = false;
-        resetEstimator(t, now);
+        if (onset_latched) {
+            cooling = false;
+            onset_anchor_c = smooth_c;
+            peak_c = smooth_c;
+            cool_trough_c = smooth_c;
+            cycle_extreme = smooth_c;
+            cycle_up = false;
+            cycle_age = std::numeric_limits<double>::infinity();
+            active_heat = false;
+        } else {
+            resetEstimator(t, now);
+        }
     } else if (!is_hot) {
+        if (timer_start > 0.0) {
+            resetEstimator(t, now);
+            idle_trough_c = t;
+            onset_anchor_c = t;
+        }
         timer_start = 0.0;
         carried_s = 0.0;
         latched = false;
         cooling = false;
+        onset_latched = false;
+        first_raw_hot_time = 0.0;
+        raw_hot_off_time = 0.0;
         return;
     }
 
-    if (t < cfg.hot_threshold) {
+    if (t < activeThreshold()) {
+        if (timer_start > 0.0 && !cooling && elapsed(now) >= cfg.duration) {
+            latched = true;
+        }
+        return;
+    }
+
+    if (stepped_prehot) {
+        // Estimator already stepped at `now` when onset_latched just engaged.
         if (timer_start > 0.0 && !cooling && elapsed(now) >= cfg.duration) {
             latched = true;
         }
@@ -202,6 +319,23 @@ void ThermalObserver::update(double t, double now, double room) {
 
     const double smooth = smooth_c;
     if (smooth > peak_c) peak_c = smooth;
+    if (onset_latched) {
+        if (smooth >= cfg.hot_threshold) {
+            // Graduated from early pre-65C heating onset into the primary hot_threshold band:
+            // keep Watching continuous and anchor the standard deadline at the raw 65C crossing.
+            onset_latched = false;
+            if (carried_s == 0.0 && !latched) {
+                timer_start = (first_raw_hot_time > 0.0) ? first_raw_hot_time : now;
+            }
+        } else if ((smooth - onset_anchor_c) >= 2.0) {
+            // Still actively climbing through the 45..65C preheat band (at most 10 bounded
+            // +2C steps before reaching 65C): defer alarm expiry until plateau or >=65C.
+            onset_anchor_c = smooth;
+            if (carried_s == 0.0 && !latched) {
+                timer_start = now;
+            }
+        }
+    }
 
     // Stage 2: shift-invariant EW-RLS on y = ln(T_smooth - T_room)
     if (dt > 0.0) {
@@ -246,7 +380,10 @@ void ThermalObserver::update(double t, double now, double room) {
         peak_c = smooth;
         s0 = s1 = s2 = sy = ssy = 0.0;
         rate_per_s = 0.0;
-    } else if (active_heat && cycle_age > cfg.osc_horizon_s) {
+    } else if (active_heat &&
+               (cycle_age > cfg.osc_horizon_s ||
+                (!cycle_up && cycle_age >= cfg.window_s &&
+                 (peak_c - smooth) >= 10.0 && rate_per_s <= (-1.0 / cfg.max_cool_tau_s)))) {
         active_heat = false;
     }
 

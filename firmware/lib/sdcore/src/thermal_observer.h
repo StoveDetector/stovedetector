@@ -43,6 +43,10 @@ struct ObserverConfig {
     double osc_horizon_s = 180.0;      // s: memory horizon for repeated upward heating excursions
     double min_obs_weight = 0.25;      // dimensionless EW-RLS warmup weight
     double min_excess_c = 5.0;         // degC: floor on (T - T_room) for log stability
+    double max_heat_tau_s = 400.0;     // s: engage early heating onset below hot_threshold when r >= +1/max_heat_tau_s (<=0 disables)
+    double min_heat_rise_c = 6.0;      // degC: smoothed climb above idle trough required for early heating onset
+    double onset_floor_c = 45.0;       // degC: minimum absolute surface temp for early heating onset
+    double onset_excess_c = 20.0;      // degC: minimum excess above room_temp_c for early heating onset
 };
 
 // Plain-POD RTC snapshot: survives crash/WDT resets without granting extra time.
@@ -111,9 +115,16 @@ public:
     bool cycle_up = false;
     double cycle_age = std::numeric_limits<double>::infinity();
     bool active_heat = false;
+    bool onset_latched = false;
+    double idle_trough_c = 0.0;
+    double onset_anchor_c = 0.0;
+    double first_raw_hot_time = 0.0;
+    double raw_hot_off_time = 0.0;
 
 private:
     double logExcess(double t) const;
+    double activeThreshold() const;
+    void stepPreHotEstimator(double t, double now);
     bool computeHot(double now);
     void resetEstimator(double t, double now);
     void solveRls();

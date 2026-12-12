@@ -317,20 +317,20 @@ void HotSpotTracker::update(const float* frame, const bool* mask, bool single_on
     // Unsegmented fail-safe observer over primary_temp: guarantees that flickering
     // rings or shifting peaks never lose total cooktop timeout tracking when not cooling.
     if (!global_init_) {
-        global_obs_.initState(primary_temp, now);
+        global_obs_.initState(primary_temp, now, ambient_c);
         global_init_ = true;
     } else {
         if (input_changed) global_obs_.rebase(primary_temp, now);
-        global_obs_.update(primary_temp, now);
+        global_obs_.update(primary_temp, now, ambient_c);
     }
 
     if (single_only) {
         if (!initialized_) {
-            obs_[0].initState(primary_temp, now);
+            obs_[0].initState(primary_temp, now, ambient_c);
             initialized_ = true;
         } else {
             if (input_changed) obs_[0].rebase(primary_temp, now);
-            obs_[0].update(primary_temp, now);
+            obs_[0].update(primary_temp, now, ambient_c);
         }
         active_[0] = true;
         init_[0] = true;

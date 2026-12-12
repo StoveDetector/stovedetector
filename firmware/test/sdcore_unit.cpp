@@ -344,6 +344,153 @@ static void testReheatReleaseAndSecondarySpot() {
     std::printf("PASS ThermalObserver trough reheat release + SecondaryHotSpot disconnected burner + pot crossover\n");
 }
 
+static void testEarlyHeatingOnset() {
+    sd::ObserverConfig cfg;
+    cfg.hot_threshold = 65.0;
+    cfg.duration = 300.0;
+    cfg.room_temp_c = 25.5;
+
+    // 1a. Measured low-emissivity empty stainless pot trace on low burner (never crosses 65 C):
+    //     must catch Watching below 65 C, stay Watching across the 63.4 -> 54.2 -> 60.4 C hover,
+    //     and alarm when left unattended on the ~59.5 C sub-threshold plateau.
+    const double pts[][2] = {
+        {0.0, 29.73},   {47.0, 30.83},  {93.0, 45.05},  {108.0, 63.42},
+        {130.0, 54.21}, {140.0, 54.40}, {186.0, 54.98}, {210.0, 54.60},
+        {220.0, 55.98}, {230.0, 58.50}, {240.0, 59.46}, {250.0, 60.40},
+    };
+    constexpr int kN = static_cast<int>(sizeof(pts) / sizeof(pts[0]));
+    auto interpTrace = [&](double dt) {
+        if (dt <= pts[0][0]) return pts[0][1];
+        for (int i = 1; i < kN; ++i) {
+            if (dt <= pts[i][0]) {
+                const double u = (dt - pts[i - 1][0]) / (pts[i][0] - pts[i - 1][0]);
+                return pts[i - 1][1] + u * (pts[i][1] - pts[i - 1][1]);
+            }
+        }
+        return 59.5;
+    };
+
+    {
+        sd::ThermalObserver obs(cfg);
+        double now = 1000.0;
+        obs.initState(interpTrace(0.0), now, 25.5);
+        double caught_dt = -1.0;
+        double caught_temp = 0.0;
+        for (int k = 1; k <= 250 * 4; ++k) {
+            const double dt = k * 0.25;
+            now = 1000.0 + dt;
+            const double tc = interpTrace(dt);
+            obs.update(tc, now, 25.5);
+            if (caught_dt < 0.0 && obs.phase() == sd::Phase::Watching) {
+                caught_dt = dt;
+                caught_temp = tc;
+            }
+            if (caught_dt >= 0.0) {
+                assert(obs.phase() == sd::Phase::Watching);
+            }
+        }
+        assert(caught_dt > 90.0 && caught_dt < 108.0);
+        assert(caught_temp < 63.0);
+
+        // Hold on low at 59.5 C (< 65 C): must latch Alarm within duration.
+        for (int k = 1; k <= 360 * 4; ++k) {
+            now += 0.25;
+            obs.update(59.5, now, 25.5);
+        }
+        assert(obs.isExpired() && obs.phase() == sd::Phase::Alarm);
+    }
+
+    // 1b. Same stainless pot trace through t=250 s, then pot moved off burner exposing 182.7 C
+    //     which cools passively (tau = 540 s) down to ambient: must graduate, hold Cooling with
+    //     0 false alarms and 0 cooling->watching flips, and settle cleanly back to Idle.
+    {
+        sd::ThermalObserver obs(cfg);
+        double now = 1000.0;
+        obs.initState(interpTrace(0.0), now, 25.5);
+        for (int k = 1; k <= 250 * 4; ++k) {
+            const double dt = k * 0.25;
+            now = 1000.0 + dt;
+            obs.update(interpTrace(dt), now, 25.5);
+        }
+        assert(obs.phase() == sd::Phase::Watching && obs.onset_latched);
+        sd::Phase prev = obs.phase();
+        int flips = 0;
+        bool saw_cooling = false;
+        for (int k = 1; k <= 1800 * 4; ++k) {
+            const double dt_cool = k * 0.25;
+            now += 0.25;
+            const double tc = 25.5 + (182.7 - 25.5) * std::exp(-dt_cool / 540.0);
+            obs.update(tc, now, 25.5);
+            assert(!obs.isExpired());
+            if (obs.phase() == sd::Phase::Cooling) saw_cooling = true;
+            if (prev == sd::Phase::Cooling && obs.phase() == sd::Phase::Watching) ++flips;
+            prev = obs.phase();
+        }
+        assert(saw_cooling);
+        assert(flips == 0);
+        assert(obs.phase() == sd::Phase::Idle);
+    }
+
+    // 2. Sudden hot-mug placement on cold stove (25.5 -> 58.0 C in one step, passive cooldown):
+    //    must stay Idle throughout (0 false triggers).
+    {
+        sd::ThermalObserver obs(cfg);
+        double now = 1000.0;
+        obs.initState(25.5, now, 25.5);
+        for (int k = 1; k <= 60 * 4; ++k) {
+            now += 0.25;
+            obs.update(25.5, now, 25.5);
+            assert(obs.phase() == sd::Phase::Idle);
+        }
+        for (int k = 0; k <= 600 * 4; ++k) {
+            now += 0.25;
+            const double tc = 25.5 + (58.0 - 25.5) * std::exp(-(k * 0.25) / 900.0);
+            obs.update(tc, now, 25.5);
+            assert(obs.phase() == sd::Phase::Idle && !obs.isRunning());
+        }
+    }
+
+    // 3. Creeping +15 C sun patch (24 -> 39 C over 20 min) & slow +22 C drift (24 -> 46 C over 45 min):
+    //    must stay Idle throughout.
+    {
+        sd::ThermalObserver obs(cfg);
+        double now = 1000.0;
+        obs.initState(24.0, now, 24.0);
+        for (int k = 1; k <= 2700 * 4; ++k) {
+            now += 0.25;
+            const double dt = k * 0.25;
+            const double tc = 24.0 + 22.0 * (dt / 2700.0);
+            obs.update(tc, now, 24.0);
+            assert(obs.phase() == sd::Phase::Idle && !obs.isRunning());
+        }
+    }
+
+    // 4. Kettle boiling steam oscillations latch active_heat at 90 C, then deep monotonic
+    //    cooldown (>= 75 s, >= 10 C drop) clears active_heat before deadline (0 false alarms).
+    {
+        sd::ThermalObserver obs(cfg);
+        double now = 1000.0;
+        obs.initState(88.0, now, 24.0);
+        for (int k = 1; k <= 120 * 4; ++k) {
+            now += 0.25;
+            const double s = k * 0.25;
+            const double tc = 88.0 + 3.0 * std::sin(2.0 * 3.141592653589793 * s / 30.0);
+            obs.update(tc, now, 24.0);
+        }
+        assert(obs.active_heat);
+        for (int k = 1; k <= 500 * 4; ++k) {
+            now += 0.25;
+            const double tc = 24.0 + (90.0 - 24.0) * std::exp(-(k * 0.25) / 400.0);
+            obs.update(tc, now, 24.0);
+            assert(!obs.isExpired());
+        }
+        assert(!obs.active_heat);
+        assert(obs.phase() == sd::Phase::Idle);
+    }
+
+    std::printf("PASS ThermalObserver early heating onset (stainless low pot, hot-mug step rejection, sun drift, kettle cooldown)\n");
+}
+
 static void testHotSpotTracker() {
     sd::ObserverConfig cfg;
     cfg.hot_threshold = 65.0;
@@ -636,6 +783,7 @@ int main(int argc, char** argv) {
     testFlaggedPixels();
     testObserverInvariants();
     testReheatReleaseAndSecondarySpot();
+    testEarlyHeatingOnset();
     testHotSpotTracker();
     if (argc > 1 && argv[1][0] != '\0') {
         testRealHardwareFrameCubes(argv[1]);
