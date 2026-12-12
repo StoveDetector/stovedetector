@@ -890,6 +890,174 @@ CaseResult runGasFlameShutoff(const sim::CameraMount& cam) {
     return res;
 }
 
+// Scenario 14: Heavy cast-iron Dutch oven (Staub, lid-on, tau = 4800 s) slow passive cooldown
+// Reproduces Dec-11 real kitchen measurement: 118 C covered pot cooling for 35 min -> 0 false alarms.
+CaseResult runStaubHeavyCooldown(const sim::CameraMount& cam) {
+    sim::ThermalRenderer renderer(cam, hashSeed("staub_heavy_cooldown", cam.name));
+    sd::ObserverConfig ocfg;
+    ocfg.hot_threshold = kDefaultHot;
+    ocfg.duration = kDefaultDur;
+    sim::SafetyPipeline pipe(ocfg);
+
+    sim::KitchenScene scene;
+    scene.stovetop = sim::StovetopType::Coil;
+    sim::Cookware staub = makeTallStockpot(-0.18, -0.13, 112.0, 118.0, 0.90, true);
+    staub.radius = 0.125;
+    staub.height = 0.125;
+    scene.cookware.push_back(staub);
+
+    float frame[sd::kPixels];
+    // 180 s boil (attended at t=165..180 s turning off) + 2100 s two-time-constant passive cooldown
+    // Matches Dec-11 Staub measurement: fast rim/surface drop (tau=95 s) then ultra-slow water-filled
+    // cast-iron bulk tail (tau=4600 s, apparent 120 -> 92 -> 67 C over 35 min).
+    const int total_steps = static_cast<int>(2280.0 / kDt);
+    for (int k = 0; k <= total_steps; ++k) {
+        const double s = k * kDt;
+        if (s < 180.0) {
+            const double t_pot = 25.0 + (133.0 - 25.0) * std::min(1.0, s / 120.0);
+            scene.burners[0].temp_c = 25.0 + (145.0 - 25.0) * std::min(1.0, s / 100.0);
+            scene.cookware[0].top_temp_c = t_pot;
+            scene.cookware[0].wall_temp_c = 22.0 + (t_pot - 22.0) * 0.94;
+            scene.cookware[0].rim_temp_c = 22.0 + (t_pot - 22.0) * 0.96;
+            scene.cookware[0].lid_temp_c = 22.0 + (t_pot - 22.0) * 0.96;
+            if (s >= 165.0 && s <= 179.0)
+                applyCookVisit(scene.cook, s - 165.0, -0.18, -0.13);
+            else
+                scene.cook.active = false;
+        } else {
+            scene.cook.active = false;
+            const double dt_off = s - 180.0;
+            const double t_pot = 22.0 + 80.0 * std::exp(-dt_off / 4600.0) + 31.0 * std::exp(-dt_off / 95.0);
+            scene.burners[0].temp_c = 22.0 + (145.0 - 22.0) * std::exp(-dt_off / 600.0);
+            scene.cookware[0].top_temp_c = t_pot;
+            scene.cookware[0].wall_temp_c = 22.0 + (t_pot - 22.0) * 0.94;
+            scene.cookware[0].rim_temp_c = 22.0 + (t_pot - 22.0) * 0.96;
+            scene.cookware[0].lid_temp_c = 22.0 + (t_pot - 22.0) * 0.96;
+        }
+        renderer.render(scene, kDt, frame);
+        pipe.step(frame, kT0 + s);
+    }
+
+    const auto& sum = pipe.summary();
+    const double alarm_rel = (sum.alarm_time_s >= 0.0) ? (sum.alarm_time_s - kT0) : -1.0;
+    const bool ok = (sum.alarm_time_s < 0.0 && sum.cooling_frames > 200);
+
+    CaseResult res;
+    res.scenario = "staub_heavy_cooldown";
+    res.camera = cam.name;
+    res.passed = ok;
+    res.outcome = ok ? "PASS" : "FAIL";
+    res.note = ok ? "Held cooling for 35 min heavy cast-iron cooldown (tau=4600s, 0 false alarms)"
+                  : "False alarm or missed cooling hold on slow cast-iron Dutch oven";
+    res.peak_c = sum.max_apparent_temp_c;
+    res.alarm_rel_s = alarm_rel;
+    res.flips = sum.watching_cooling_flips;
+    res.motion_events = sum.motion_events;
+    res.final_phase = sd::phaseName(sum.final_phase);
+    return res;
+}
+
+// Scenario 15: Two-burner masking test — FL burner cooling while BR shiny pot boils
+// Reproduces Dec-11 multi-burner capture: FL cools 125->65 C while BR shiny pot climbs to 100 C.
+// Dual-burner SecondaryHotSpot must catch BR and alarm without waiting for FL to drop below BR.
+CaseResult runTwoBurnerCoolingPlusShiny(const sim::CameraMount& cam) {
+    sim::ThermalRenderer renderer(cam, hashSeed("two_burner_cooling_plus_shiny", cam.name));
+    sd::ObserverConfig ocfg;
+    ocfg.hot_threshold = kDefaultHot;
+    ocfg.duration = kDefaultDur;
+    sim::SafetyPipeline pipe(ocfg);
+
+    sim::KitchenScene scene;
+    scene.stovetop = sim::StovetopType::Coil;
+    // Pot 1 (FL): hot cast-iron skillet turned off at t=60 s, cooling slowly 125 -> 65 C
+    scene.cookware.push_back(makeCastIronSkillet(-0.18, -0.13, 125.0));
+    // Pot 2 (BR): open shiny stainless pot (eps=0.25 wall, 100 C open water) heating from t=90 s
+    sim::Cookware shiny = makeTallStockpot(+0.18, +0.13, 25.0, 25.0, 0.25, false);
+    shiny.height = 0.16;
+    shiny.radius = 0.105;
+    shiny.liquid_level_frac = 0.78;
+    scene.cookware.push_back(shiny);
+
+    // Check ground-truth apparent peak of the BR shiny pot alone at boiling from this camera angle
+    sim::KitchenScene probe_scene;
+    probe_scene.stovetop = sim::StovetopType::Coil;
+    sim::Cookware probe_pot = shiny;
+    probe_pot.top_temp_c = 100.0;
+    probe_pot.wall_temp_c = 96.0;
+    probe_pot.rim_temp_c = 98.0;
+    probe_scene.burners[3].temp_c = 115.0;
+    probe_scene.cookware.push_back(probe_pot);
+    float clean_probe[sd::kPixels];
+    renderer.renderClean(probe_scene, clean_probe);
+    float br_peak = 0.0f;
+    int pr = 0, pc = 0;
+    sd::maskedMax(clean_probe, nullptr, &br_peak, &pr, &pc);
+
+    float frame[sd::kPixels];
+    const int total_steps = static_cast<int>(660.0 / kDt);
+    for (int k = 0; k <= total_steps; ++k) {
+        const double s = k * kDt;
+        if (s < 60.0) {
+            scene.burners[0].temp_c = 135.0;
+            scene.cookware[0].top_temp_c = 125.0;
+            scene.cookware[0].wall_temp_c = 115.0;
+            scene.cookware[0].rim_temp_c = 118.0;
+            if (s >= 46.0 && s <= 60.0)
+                applyCookVisit(scene.cook, s - 46.0, -0.18, -0.13);
+            else
+                scene.cook.active = false;
+        } else {
+            scene.cook.active = false;
+            const double dt_off = s - 60.0;
+            const double fl_t = 22.0 + (125.0 - 22.0) * std::exp(-dt_off / 900.0);
+            scene.burners[0].temp_c = 22.0 + (135.0 - 22.0) * std::exp(-dt_off / 600.0);
+            scene.cookware[0].top_temp_c = fl_t;
+            scene.cookware[0].wall_temp_c = 22.0 + (fl_t - 22.0) * 0.92;
+            scene.cookware[0].rim_temp_c = 22.0 + (fl_t - 22.0) * 0.94;
+        }
+        // BR shiny pot heats up starting at t=90 s -> boiling by t=210 s
+        const double u = std::clamp((s - 90.0) / 120.0, 0.0, 1.0);
+        const double br_t = 25.0 + (100.0 - 25.0) * u;
+        scene.burners[3].temp_c = 25.0 + (115.0 - 25.0) * u;
+        scene.cookware[1].top_temp_c = br_t;
+        scene.cookware[1].wall_temp_c = 22.0 + (br_t - 22.0) * 0.96;
+        scene.cookware[1].rim_temp_c = 22.0 + (br_t - 22.0) * 0.98;
+
+        renderer.render(scene, kDt, frame);
+        pipe.step(frame, kT0 + s);
+    }
+
+    const auto& sum = pipe.summary();
+    const double alarm_rel = (sum.alarm_time_s >= 0.0) ? (sum.alarm_time_s - kT0) : -1.0;
+
+    CaseResult res;
+    res.scenario = "two_burner_cooling_plus_shiny";
+    res.camera = cam.name;
+    res.peak_c = br_peak;
+    res.alarm_rel_s = alarm_rel;
+    res.flips = sum.watching_cooling_flips;
+    res.motion_events = sum.motion_events;
+    res.final_phase = sd::phaseName(sum.final_phase);
+
+    if (br_peak < kDefaultHot + 2.0) {
+        res.passed = true;
+        res.outcome = "OCCLUDED_EXPECTED";
+        res.note = "Shallow side view hides open water inside shiny pot (BR peak < 65C)";
+    } else if (alarm_rel >= 360.0 && alarm_rel <= 630.0) {
+        res.passed = true;
+        res.outcome = "PASS";
+        res.note = (alarm_rel <= 520.0)
+                       ? "SecondaryHotSpot caught boiling BR shiny pot despite hotter cooling FL burner"
+                       : "Collinear pot overlap merged hotspots; trough reheat release still caught BR";
+    } else {
+        res.passed = false;
+        res.outcome = "FAIL";
+        res.note = (alarm_rel < 0.0) ? "Missed BR shiny pot while FL burner cooled"
+                                     : "Alarm timing outside expected dual-burner window";
+    }
+    return res;
+}
+
 std::string jsonEscape(const std::string& s) {
     std::ostringstream os;
     for (char ch : s) {
@@ -1134,6 +1302,33 @@ std::vector<DomeSceneSummary> runDomeSweep(unsigned num_threads) {
         d.scene.cookware.push_back(pot);
         defs.push_back(d);
     }
+    {
+        DomeSceneDef d;
+        d.id = "staub_heavy_dutch_oven";
+        d.label = "Coil: Covered Cast-Iron Dutch Oven (FL 118 C)";
+        d.scene.stovetop = sim::StovetopType::Coil;
+        sim::Cookware staub = makeTallStockpot(-0.18, -0.13, 112.0, 118.0, 0.90, true);
+        staub.radius = 0.125;
+        staub.height = 0.125;
+        d.scene.burners[0].temp_c = 135.0;
+        d.scene.cookware.push_back(staub);
+        defs.push_back(d);
+    }
+    {
+        DomeSceneDef d;
+        d.id = "overhanging_shiny_12in_on_6in";
+        d.label = "Coil: 12-in Shiny Pot Overhanging 6-in Burner (eps=0.15)";
+        d.scene.stovetop = sim::StovetopType::Coil;
+        // Dec-11 Instant Pot geometry: 12-in (R=0.145m) polished stainless pot hides 6-in (R=0.075m) burner
+        sim::Cookware ip = makeTallStockpot(+0.18, +0.13, 98.0, 100.0, 0.15, false);
+        ip.radius = 0.145;
+        ip.height = 0.15;
+        ip.liquid_level_frac = 0.72;
+        d.scene.burners[3].radius = 0.075;
+        d.scene.burners[3].temp_c = 140.0;
+        d.scene.cookware.push_back(ip);
+        defs.push_back(d);
+    }
 
     // Equal-solid-angle (cosine-weighted) hemisphere grid: dense near horizon where
     // parallax/occlusion changes rapidly, sparse near zenith where FOV barely changes (31 pts vs 72).
@@ -1231,9 +1426,20 @@ std::vector<DomeSceneSummary> runDomeSweep(unsigned num_threads) {
     // Coverage assertions
     for (auto& sc : out) {
         if (sc.scene_id == "unattended_simmer" || sc.scene_id == "induction_glass_simmer" ||
-            sc.scene_id == "gas_burner_flame") {
+            sc.scene_id == "gas_burner_flame" || sc.scene_id == "staub_heavy_dutch_oven") {
             sc.passed = (sc.hot65_pts == sc.total_pts);
             sc.note = sc.passed ? "100% hemisphere visibility (>=65C)" : "Unexpected blind spot on unobstructed burner";
+        } else if (sc.scene_id == "overhanging_shiny_12in_on_6in") {
+            // Overhead angles (>=52 deg) see open 100 C water; low side angles see overhanging eps=0.15 wall (<65 C)
+            bool high_clear = true;
+            bool low_shiny_drop = false;
+            for (const auto& b : sc.bands) {
+                if (b.elev_deg >= 52.0 && b.hot65 < b.total) high_clear = false;
+                if (b.elev_deg <= 35.0 && b.hot65 < b.total) low_shiny_drop = true;
+            }
+            sc.passed = high_clear && low_shiny_drop;
+            sc.note = sc.passed ? "100% clear >=52 deg (open water); low-angle shiny overhang blind spot confirmed"
+                                : "Unexpected overhead loss or missing low-angle emissivity drop";
         } else if (sc.scene_id == "tall_pot_occlusion") {
             // High elevations (>=52 deg) must be 100% clear; low elevations (<=35 deg) must show real occlusion shadow
             bool high_clear = true;
@@ -1400,6 +1606,8 @@ int main(int argc, char** argv) {
         {"induction_cool_glass", runInductionCoolGlassKettle},
         {"gas_flickering_flame", runGasFlickeringFlame},
         {"gas_flame_shutoff", runGasFlameShutoff},
+        {"staub_heavy_cooldown", runStaubHeavyCooldown},
+        {"two_burner_cooling_plus_shiny", runTwoBurnerCoolingPlusShiny},
     };
 
     if (list_only) {

@@ -857,7 +857,7 @@ void ThermalRenderer::render(const KitchenScene& scene, double dt, float* out_fr
 
 SafetyPipeline::SafetyPipeline(const sd::ObserverConfig& ocfg, const sd::MotionConfig& mcfg,
                                const sd::HandCoverConfig& hcfg)
-    : obs_(ocfg), motion_det_(mcfg), hand_cover_(hcfg) {}
+    : obs_(ocfg), obs2_(ocfg), motion_det_(mcfg), hand_cover_(hcfg) {}
 
 void SafetyPipeline::setMasks(const std::vector<sd::MaskRect>& rects) {
     if (rects.empty()) {
@@ -885,7 +885,8 @@ PipelineStep SafetyPipeline::step(float* frame, double now) {
 
     out.motion = !out.hand_covered && motion_det_.update(frame);
     if (out.motion) {
-        obs_.resetTimer(now);
+        if (obs_.isRunning()) obs_.resetTimer(now);
+        if (obs2_.isRunning()) obs2_.resetTimer(now);
         summary_.motion_events++;
     }
 
@@ -899,10 +900,60 @@ PipelineStep SafetyPipeline::step(float* frame, double now) {
     if (out.mask_guard) summary_.mask_guard_frames++;
 
     if (have_hot) {
+        float temp2 = out.room_median_c;
+        int r2 = -1, c2 = -1;
+        const bool* active_mask = alarm_in_.guarding() ? nullptr : (has_mask_ ? mask_ : nullptr);
+        const bool has_sec = initialized_ &&
+            secondary_.find(frame, active_mask, hot_r, hot_c,
+                            static_cast<float>(obs_.cfg.hot_threshold) - 15.0f, 5, &temp2, &r2, &c2);
+        if (initialized_ && has_sec && temp2 >= obs_.cfg.hot_threshold &&
+            obs_.isRunning() && obs2_.isRunning() && (now - obs2_.timer_start) >= 10.0 &&
+            obs1_r_ >= 0 && obs2_r_ >= 0) {
+            const int d1_sq = (hot_r - obs1_r_) * (hot_r - obs1_r_) + (hot_c - obs1_c_) * (hot_c - obs1_c_);
+            const int d2_sq = (hot_r - obs2_r_) * (hot_r - obs2_r_) + (hot_c - obs2_c_) * (hot_c - obs2_c_);
+            if (d2_sq <= 16 && d1_sq >= 25) {
+                std::swap(obs_, obs2_);
+                std::swap(obs1_r_, obs2_r_);
+                std::swap(obs1_c_, obs2_c_);
+            }
+        }
         initialized_ = sd::stepObserver(obs_, alarm_in_, initialized_, hot_temp, now);
+        if (initialized_) {
+            const float sec_t = has_sec ? temp2 : out.room_median_c;
+            if (!obs2_init_) {
+                obs2_.initState(sec_t, now);
+                obs2_init_ = true;
+            } else {
+                if (alarm_in_.changed()) obs2_.rebase(sec_t, now);
+                obs2_.update(sec_t, now);
+            }
+            if (has_sec && temp2 >= obs_.cfg.hot_threshold) {
+                obs2_r_ = r2;
+                obs2_c_ = c2;
+            } else if (!obs2_.isRunning()) {
+                obs2_r_ = -1;
+                obs2_c_ = -1;
+            }
+        }
+        obs1_r_ = hot_r;
+        obs1_c_ = hot_c;
     }
 
-    out.telem = obs_.telemetry(now);
+    const auto phaseRank = [](sd::Phase ph) {
+        switch (ph) {
+            case sd::Phase::Alarm: return 3;
+            case sd::Phase::Watching: return 2;
+            case sd::Phase::Cooling: return 1;
+            default: return 0;
+        }
+    };
+    const sd::ObserverTelemetry t1 = obs_.telemetry(now);
+    const sd::ObserverTelemetry t2 = obs2_.telemetry(now);
+    const bool use_obs2 = initialized_ && (
+        phaseRank(t2.phase) > phaseRank(t1.phase) ||
+        (t2.phase == sd::Phase::Watching && t1.phase == sd::Phase::Watching &&
+         t2.remaining_s >= 0.0 && t2.remaining_s < t1.remaining_s));
+    out.telem = use_obs2 ? t2 : t1;
     const sd::Phase p = out.telem.phase;
 
     if (have_hot) {

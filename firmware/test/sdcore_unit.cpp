@@ -2,8 +2,12 @@
 // ThermalMotionDetector, HandCover, and FlaggedPixels.
 #include <cassert>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <fstream>
 #include <limits>
+#include <string>
+#include <vector>
 
 #include "flagged_pixels.h"
 #include "frame.h"
@@ -340,12 +344,99 @@ static void testReheatReleaseAndSecondarySpot() {
     std::printf("PASS ThermalObserver trough reheat release + SecondaryHotSpot disconnected burner + pot crossover\n");
 }
 
-int main() {
+static std::vector<float> loadFrameCube(const std::string& path) {
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    assert(in.is_open());
+    const std::streamsize bytes = in.tellg();
+    assert(bytes > 0 && bytes % (sd::kPixels * static_cast<std::streamsize>(sizeof(int16_t))) == 0);
+    in.seekg(0, std::ios::beg);
+    std::vector<int16_t> raw(static_cast<size_t>(bytes / sizeof(int16_t)));
+    assert(in.read(reinterpret_cast<char*>(raw.data()), bytes));
+    std::vector<float> out(raw.size());
+    for (size_t i = 0; i < raw.size(); ++i) out[i] = static_cast<float>(raw[i]) * 0.02f;
+    return out;
+}
+
+static void testRealHardwareFrameCubes(const std::string& frames_dir) {
+    // 1a. Heavy cast-iron pot 3-phase real clip:
+    //     lid-on side steam (frames 0..123) -> cook lifting lid (124..162) -> unattended roaring open steam (163..316).
+    //     Side steam and roaring steam both produce 0 false hits; cook lid removal triggers >= 10 hits.
+    {
+        const auto cube = loadFrameCube(frames_dir + "/roaring_steam_staub.bin");
+        const size_t n_frames = cube.size() / sd::kPixels;
+        assert(n_frames >= 300);
+        sd::ThermalMotionDetector det;
+        int side_hits = 0, lid_hits = 0, steam_hits = 0;
+        for (size_t f = 0; f < n_frames; ++f) {
+            if (det.update(&cube[f * sd::kPixels])) {
+                if (f < 124) ++side_hits;
+                else if (f < 163) ++lid_hits;
+                else ++steam_hits;
+            }
+        }
+        assert(side_hits == 0);
+        assert(lid_hits >= 10);
+        assert(steam_hits == 0);
+    }
+
+    // 1b. Open shiny stainless pot at rolling boil (40 s unattended): 0 false motion hits.
+    {
+        const auto cube = loadFrameCube(frames_dir + "/roaring_steam_shiny.bin");
+        const size_t n_frames = cube.size() / sd::kPixels;
+        assert(n_frames >= 100);
+        sd::ThermalMotionDetector det;
+        int hits = 0;
+        for (size_t f = 0; f < n_frames; ++f) {
+            if (det.update(&cube[f * sd::kPixels])) ++hits;
+        }
+        assert(hits == 0);
+    }
+
+    // 2. Real hand waving over cool warmed cooktop (~26-31 C): crisp detection.
+    {
+        const auto cube = loadFrameCube(frames_dir + "/cool_region_hand_wave.bin");
+        const size_t n_frames = cube.size() / sd::kPixels;
+        assert(n_frames >= 100);
+        sd::ThermalMotionDetector det;
+        int hits = 0;
+        for (size_t f = 0; f < n_frames; ++f) {
+            if (det.update(&cube[f * sd::kPixels])) ++hits;
+        }
+        assert(hits >= 10);
+    }
+
+    // 3. Real two-burner masking clip (cooling front burner ~78 C + boiling shiny pot ~74 C on back-right):
+    //    SecondaryHotSpot must isolate the disconnected boiling burner >= 70 C.
+    {
+        const auto cube = loadFrameCube(frames_dir + "/two_burner_shiny_masking.bin");
+        const size_t n_frames = cube.size() / sd::kPixels;
+        assert(n_frames >= 20);
+        sd::SecondaryHotSpot sec;
+        int found_back_right = 0;
+        for (size_t f = 0; f < n_frames; ++f) {
+            const float* fr = &cube[f * sd::kPixels];
+            float t1 = 0.0f, t2 = 0.0f;
+            int r1 = -1, c1 = -1, r2 = -1, c2 = -1;
+            assert(sd::maskedMax(fr, nullptr, &t1, &r1, &c1));
+            if (sec.find(fr, nullptr, r1, c1, 50.0f, 5, &t2, &r2, &c2) && t2 >= 70.0f) {
+                ++found_back_right;
+            }
+        }
+        assert(found_back_right >= static_cast<int>(n_frames * 8 / 10));
+    }
+
+    std::printf("PASS 4/4 real 24x32 MLX90640 frame-cube regressions (steam rejection, cool hand wave, 2-burner isolation)\n");
+}
+
+int main(int argc, char** argv) {
     testSanitizeAndMaskGuard();
     testHandCoverGesture();
     testThermalMotion();
     testFlaggedPixels();
     testObserverInvariants();
     testReheatReleaseAndSecondarySpot();
+    if (argc > 1 && argv[1][0] != '\0') {
+        testRealHardwareFrameCubes(argv[1]);
+    }
     return 0;
 }

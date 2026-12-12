@@ -37,7 +37,7 @@ Right-handed kitchen coordinates in meters:
 - **Induction (`StovetopType::Induction`)**: cool ceramic glass surface (zero glowing element or wide halo; only the ferromagnetic cookware heats) with fast heat cutoff.
 - **Gas (`StovetopType::Gas`)**: raised cast-iron grates (`z = 2.5 cm`), flickering annular flame crown peeking around the cookware base (`~430–440 °C`, $\varepsilon = 0.55$), strong convective backsplash plume, and instant flame-off temperature discontinuity.
 
-## Simulated Scenarios (13 Scenarios × 7 Mounts = 91 Cases)
+## Simulated Scenarios (15 Scenarios × 7 Mounts = 105 Cases)
 
 1. `unattended_simmer` — Unattended 175 °C cast-iron skillet on FL; verifies exact 300 s alarm deadline and zero false motion across all angles.
 2. `passive_cooling` — Cook heats pan to 215 °C, turns burner off ($\tau = 900\text{ s}$), and leaves; verifies `watching → cooling → idle` with 0 false alarms.
@@ -52,17 +52,19 @@ Right-handed kitchen coordinates in meters:
 11. `induction_cool_glass` — Induction stovetop with cool ceramic glass (`~33 °C`) and brushed-steel kettle (`48 °C`) at `hot = 29 °C`; verifies ON alarms at 300 s and OFF cooling stays quiet across all mounts.
 12. `gas_flickering_flame` — Gas stovetop with 440 °C flickering (`±28 °C`) annular flame ring around a raised saucepan + hot cast-iron grate + backsplash plume; verifies 0 false motion resets and exact 300 s alarm.
 13. `gas_flame_shutoff` — Gas stovetop heated for 120 s then shut off instantly (sudden flame-off drop followed by passive cast-iron grate & skillet cooling); verifies clean `rebase()` + cooling hold with 0 false alarms.
+14. `staub_heavy_cooldown` — Heavy lidded enameled cast-iron Dutch oven (calibrated to real kitchen measurement: fast surface drop $\tau = 95\text{ s}$ into ultra-slow water-filled bulk tail $\tau = 4600\text{ s}$, cooling 120→67 °C over 35 min); verifies cooling hold with 0 false alarms across all 7 mounts.
+15. `two_burner_cooling_plus_shiny` — Hot front-left skillet cooling (`125→65 °C`) while a back-right open polished stainless pot heats to a rolling boil (`100 °C`); verifies `SecondaryHotSpot` dual-burner isolation (and collinear-overlap trough reheat release on `corner_cabinet`) catches the active boiling pot without waiting for the cooling burner to drop.
 
 ## Hemisphere Dome Coverage Sweep
 
-In addition to the 91 scenario × mount cases, `sim_suite` automatically runs a 31-point equal-solid-angle (cosine-weighted) hemisphere dome sweep (`R = 0.96 m`, `{20°: 12, 35°: 8, 52°: 6, 70°: 4, 88°: 1}` azimuths — dense near the horizon where occlusion/parallax vary rapidly and sparse near the zenith where FOV barely changes, clamped in front of the `y = 0.32 m` backsplash wall) across 5 scenes covering **Coil**, **Induction**, **Gas**, **Tall Pot Occlusion**, and **Polished Stainless Steel**.
+In addition to the 105 scenario × mount cases, `sim_suite` automatically runs a 31-point equal-solid-angle (cosine-weighted) hemisphere dome sweep (`R = 0.96 m`, `{20°: 12, 35°: 8, 52°: 6, 70°: 4, 88°: 1}` azimuths — dense near the horizon where occlusion/parallax vary rapidly and sparse near the zenith where FOV barely changes, clamped in front of the `y = 0.32 m` backsplash wall) across 7 scenes covering **Coil**, **Induction**, **Gas**, **Tall Pot Occlusion**, **Polished Stainless Steel**, **Heavy Cast-Iron Dutch Oven (Staub)**, and **12" Shiny Pot Overhanging a 6" Burner**.
 
 ## Running & CI/CD Integration
 
 `sim_suite` automatically parallelizes across available CPU cores (`-pthread`, overridable via `--jobs N`).
 
 ```bash
-# Run everything locally (sdcore unit/traces + 70-case 3D sim + dome sweep)
+# Run everything locally (sdcore unit/traces + 105-case 3D sim + 7-scene dome sweep)
 python3 firmware/test/run.py
 
 # Fast sdcore-only pass (skip 3D simulation)

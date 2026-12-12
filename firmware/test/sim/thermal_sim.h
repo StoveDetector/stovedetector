@@ -328,6 +328,10 @@ public:
 
 private:
     sd::ThermalObserver obs_;
+    sd::ThermalObserver obs2_;
+    sd::SecondaryHotSpot secondary_;
+    int obs1_r_ = -1, obs1_c_ = -1, obs2_r_ = -1, obs2_c_ = -1;
+    bool obs2_init_ = false;
     sd::ThermalMotionDetector motion_det_;
     sd::HandCover hand_cover_;
     sd::AlarmInput alarm_in_;

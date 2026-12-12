@@ -4,6 +4,7 @@ firmware/.pio/
 *.o
 *.elf
 *.bin
+!firmware/test/recordings/frames/*.bin
 
 # Python test caches
 __pycache__/

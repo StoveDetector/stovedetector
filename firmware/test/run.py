@@ -140,7 +140,7 @@ def main():
             return
 
         exe, unit_exe, sim_exe = compile_binaries(Path(td), asan=asan, include_sim=not no_sim)
-        subprocess.run([str(unit_exe)], check=True)
+        subprocess.run([str(unit_exe), str(HERE / "recordings" / "frames")], check=True)
 
         # 1. All 20 R3 cooling-to-cold traces
         for tau in (300, 600, 1200, 1500, 2400, 3000, 3600, 5400, 7200, 8000):
@@ -321,6 +321,14 @@ def main():
             ("hot_cooldown_spurious.csv", 65.0, 300.0, False),
             # Real induction rewarm creep -> MUST alarm
             ("induction_rewarm_creep.csv", 49.0, 300.0, True),
+            # Real Dec-11 heavy cast-iron Dutch oven (Staub) 43.8-min lid-on cooldown -> MUST stay quiet
+            ("staub_heavy_cooldown_44m.csv", 65.0, 300.0, False),
+            # Real Dec-11 Staub turned down to Low with 69s electric duty-cycle dip (287s unattended tail) -> MUST alarm
+            ("staub_low_duty_cycle.csv", 65.0, 240.0, True),
+            # Real Dec-11 open shiny stainless pot cooldown after rolling boil -> MUST stay quiet
+            ("shiny_pot_open_cooldown.csv", 65.0, 300.0, False),
+            # Real Dec-11 cooling front burner overtaken by boiling back-right shiny pot -> MUST release & alarm
+            ("shiny_pot_two_burner_reheat.csv", 65.0, 300.0, True),
         ]
         for fname, hot_c, dur_s, expect_alarm in real_cases:
             cmds_rec = []
