@@ -382,7 +382,8 @@ void HotSpotTracker::update(const float* frame, const bool* mask, bool single_on
     bool pk_used[kMaxHotSpots] = {};
     auto matchStage = [&](bool hot_stage, int max_d2_excl) {
         for (int pass = 0; pass < kMaxHotSpots; ++pass) {
-            int best_k = -1, best_p = -1, best_d2 = max_d2_excl;
+            int best_k = -1, best_p = -1;
+            float best_score = 1e9f;
             for (int k = 0; k < kMaxHotSpots; ++k) {
                 if (!active_[k] || match_pk[k] >= 0 || r_[k] < 0 || c_[k] < 0) continue;
                 const bool is_hot = obs_[k].temp >= obs_[k].cfg.hot_threshold;
@@ -392,8 +393,11 @@ void HotSpotTracker::update(const float* frame, const bool* mask, bool single_on
                     const int dr = peaks[p].row - r_[k];
                     const int dc = peaks[p].col - c_[k];
                     const int d2 = dr * dr + dc * dc;
-                    if (d2 < best_d2) {
-                        best_d2 = d2;
+                    if (d2 >= max_d2_excl) continue;
+                    const float dtemp = std::fabs(peaks[p].temp - static_cast<float>(obs_[k].temp));
+                    const float score = static_cast<float>(d2) + 0.5f * dtemp;
+                    if (score < best_score) {
+                        best_score = score;
                         best_k = k;
                         best_p = p;
                     }
