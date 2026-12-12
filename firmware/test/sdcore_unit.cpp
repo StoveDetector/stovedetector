@@ -344,6 +344,132 @@ static void testReheatReleaseAndSecondarySpot() {
     std::printf("PASS ThermalObserver trough reheat release + SecondaryHotSpot disconnected burner + pot crossover\n");
 }
 
+static void testHotSpotTracker() {
+    sd::ObserverConfig cfg;
+    cfg.hot_threshold = 65.0;
+    cfg.duration = 300.0;
+
+    // 1. 8-burner commercial range: 7 hotter cooling burners (tau=500s..2000s) +
+    //    1 cooler steady 85 C burner -> must isolate all 8 and alarm at ~300s.
+    {
+        sd::HotSpotTracker tr(cfg);
+        const int br[8] = {4, 4, 4, 4, 16, 16, 16, 16};
+        const int bc[8] = {3, 11, 19, 27, 3, 11, 19, 27};
+        double now = 100.0;
+        double alarm_s = -1.0;
+        for (int k = 0; k <= 1600; ++k) {
+            const double t = k * 0.25;
+            now = 100.0 + t;
+            float f[sd::kPixels];
+            fillFrame(f, 24.0f);
+            for (int b = 0; b < 8; ++b) {
+                const float tb = (b == 7)
+                    ? 85.0f
+                    : static_cast<float>(24.0 + (170.0 - 24.0) * std::exp(-t / (500.0 + b * 200.0)));
+                f[br[b] * sd::kCols + bc[b]] = tb;
+                f[br[b] * sd::kCols + bc[b] - 1] = 24.0f + (tb - 24.0f) * 0.85f;
+            }
+            float pmax = 0.0f;
+            int pr = 0, pc = 0;
+            assert(sd::maskedMax(f, nullptr, &pmax, &pr, &pc));
+            tr.update(f, nullptr, false, false, pmax, pr, pc, 24.0f, now);
+            const auto sum = tr.summarize(now, 24.0f);
+            if (k == 4) assert(sum.active_tracks == 8);
+            if (sum.phase == sd::Phase::Alarm && alarm_s < 0.0) alarm_s = t;
+        }
+        assert(alarm_s >= 299.0 && alarm_s <= 305.0);
+    }
+
+    // 2. 6-burner cooling + cool-limiter ETA check:
+    //    Burner 0 is hotter (155 C) & fast cooling (tau=450 s), Burner 5 is cooler
+    //    (102 C) & slow cooling (tau=4200 s). Once both cool, summarize() must report
+    //    Burner 5 (cool limiter: max cool_eta_s), NOT the hotter burner 0.
+    {
+        sd::HotSpotTracker tr(cfg);
+        const int br[6] = {4, 4, 4, 17, 17, 17};
+        const int bc[6] = {4, 15, 26, 4, 15, 26};
+        const double taus[6] = {450.0, 650.0, 800.0, 1000.0, 1200.0, 4200.0};
+        const double t0s[6]  = {155.0, 145.0, 138.0, 130.0, 125.0, 102.0};
+        bool checked_limiter = false;
+        for (int k = 0; k <= 2400; ++k) {
+            const double t = k * 0.25;
+            const double now = 100.0 + t;
+            float f[sd::kPixels];
+            fillFrame(f, 24.0f);
+            for (int b = 0; b < 6; ++b) {
+                f[br[b] * sd::kCols + bc[b]] =
+                    static_cast<float>(24.0 + (t0s[b] - 24.0) * std::exp(-t / taus[b]));
+            }
+            float pmax = 0.0f;
+            int pr = 0, pc = 0;
+            assert(sd::maskedMax(f, nullptr, &pmax, &pr, &pc));
+            tr.update(f, nullptr, false, false, pmax, pr, pc, 24.0f, now);
+            const auto sum = tr.summarize(now, 24.0f);
+            assert(!sum.any_expired);
+            if (t >= 180.0 && sum.phase == sd::Phase::Cooling && sum.cool_eta_s > 0.0f) {
+                // Slowest pot (burner 5) is well below burner 0 yet dominates cool_eta_s
+                assert(sum.temp_c < 103.0f);
+                assert(sum.telemetry.tau_est_s > 2500.0);
+                assert(sum.cool_eta_s > 1500.0f);
+                checked_limiter = true;
+            }
+        }
+        assert(checked_limiter);
+    }
+
+    // 3. U-shaped rim seepage halo: 2 rim peaks 6 px apart around one lid cool
+    //    and later merge into 1 center disk -> 0 false alarms, 0 flips after cooling.
+    {
+        sd::HotSpotTracker tr(cfg);
+        int flips_after_cool = 0;
+        sd::Phase prev = sd::Phase::Idle;
+        for (int k = 0; k <= 3600; ++k) {
+            const double t = k * 0.25;
+            const double now = 100.0 + t;
+            float f[sd::kPixels];
+            fillFrame(f, 24.0f);
+            const float rim = static_cast<float>(24.0 + (115.0 - 24.0) * std::exp(-t / 1200.0));
+            const float center = static_cast<float>(24.0 + (88.0 - 24.0) * std::exp(-t / 2800.0));
+            f[10 * sd::kCols + 12] = rim;
+            f[10 * sd::kCols + 18] = rim - 3.0f;
+            f[10 * sd::kCols + 15] = center;
+            float pmax = 0.0f;
+            int pr = 0, pc = 0;
+            assert(sd::maskedMax(f, nullptr, &pmax, &pr, &pc));
+            tr.update(f, nullptr, false, false, pmax, pr, pc, 24.0f, now);
+            const auto sum = tr.summarize(now, 24.0f);
+            assert(!sum.any_expired);
+            if (t > 120.0 && prev == sd::Phase::Cooling && sum.phase == sd::Phase::Watching) {
+                ++flips_after_cool;
+            }
+            prev = sum.phase;
+        }
+        assert(flips_after_cool == 0);
+    }
+
+    // 4. 1-frame 85 C thermal glitch spike during cooling must NOT flip UI or alarm.
+    {
+        sd::HotSpotTracker tr(cfg);
+        for (int k = 0; k <= 800; ++k) {
+            const double t = k * 0.25;
+            const double now = 100.0 + t;
+            float f[sd::kPixels];
+            fillFrame(f, 24.0f);
+            f[15 * sd::kCols + 15] = static_cast<float>(24.0 + (150.0 - 24.0) * std::exp(-t / 700.0));
+            if (k == 400) f[3 * sd::kCols + 3] = 85.0f;
+            float pmax = 0.0f;
+            int pr = 0, pc = 0;
+            assert(sd::maskedMax(f, nullptr, &pmax, &pr, &pc));
+            tr.update(f, nullptr, false, false, pmax, pr, pc, 24.0f, now);
+            const auto sum = tr.summarize(now, 24.0f);
+            assert(!sum.any_expired);
+            if (k >= 400 && t > 80.0) assert(sum.phase == sd::Phase::Cooling);
+        }
+    }
+
+    std::printf("PASS HotSpotTracker 6/8-burner multi-spot, cool-limiter ETA, seepage halo & spike debounce\n");
+}
+
 static std::vector<float> loadFrameCube(const std::string& path) {
     std::ifstream in(path, std::ios::binary | std::ios::ate);
     assert(in.is_open());
@@ -425,7 +551,48 @@ static void testRealHardwareFrameCubes(const std::string& frames_dir) {
         assert(found_back_right >= static_cast<int>(n_frames * 8 / 10));
     }
 
-    std::printf("PASS 4/4 real 24x32 MLX90640 frame-cube regressions (steam rejection, cool hand wave, 2-burner isolation)\n");
+    // 4. Real two-pot crossover clip (0.5 Hz, 444 frames spanning t=540..1500s: big pot turns off first,
+    //    small pot cools fast past big pot at ~85 C; both separated by a warm 53-69 C cooktop bridge).
+    //    HotSpotTracker must keep >=2 tracks across >=95% of dual-hot frames, never false-alarm,
+    //    never blip back to Watching after cooling starts, and smoothly switch cool_eta_s to the slow big pot.
+    {
+        const auto cube = loadFrameCube(frames_dir + "/two_pot_crossover.bin");
+        const size_t n_frames = cube.size() / sd::kPixels;
+        assert(n_frames >= 400);
+        sd::ObserverConfig cfg;
+        cfg.hot_threshold = 65.0;
+        cfg.duration = 300.0;
+        sd::HotSpotTracker tr(cfg);
+        int dual_active = 0;
+        int cooling_watching_flips = 0;
+        double slow_eta_post_crossover = 0.0;
+        sd::Phase prev = sd::Phase::Idle;
+        for (size_t f = 0; f < n_frames; ++f) {
+            const float* fr = &cube[f * sd::kPixels];
+            const double t = static_cast<double>(f) * 2.0;
+            const double now = 100.0 + t;
+            const float amb = sd::frameMedian(fr);
+            float pmax = 0.0f;
+            int pr = -1, pc = -1;
+            assert(sd::maskedMax(fr, nullptr, &pmax, &pr, &pc));
+            tr.update(fr, nullptr, false, false, pmax, pr, pc, amb, now);
+            const auto sum = tr.summarize(now, amb);
+            assert(!sum.any_expired);
+            if (sum.active_tracks >= 2) ++dual_active;
+            if (t >= 180.0 && prev == sd::Phase::Cooling && sum.phase == sd::Phase::Watching) {
+                ++cooling_watching_flips;
+            }
+            if (t >= 340.0 && sum.phase == sd::Phase::Cooling && sum.cool_eta_s > slow_eta_post_crossover) {
+                slow_eta_post_crossover = sum.cool_eta_s;
+            }
+            prev = sum.phase;
+        }
+        assert(dual_active >= static_cast<int>(n_frames * 95 / 100));
+        assert(cooling_watching_flips == 0);
+        assert(slow_eta_post_crossover > 700.0);
+    }
+
+    std::printf("PASS 5/5 real 24x32 MLX90640 frame-cube regressions (steam rejection, cool hand wave, 2-burner isolation, 2-pot crossover)\n");
 }
 
 int main(int argc, char** argv) {
@@ -435,6 +602,7 @@ int main(int argc, char** argv) {
     testFlaggedPixels();
     testObserverInvariants();
     testReheatReleaseAndSecondarySpot();
+    testHotSpotTracker();
     if (argc > 1 && argv[1][0] != '\0') {
         testRealHardwareFrameCubes(argv[1]);
     }

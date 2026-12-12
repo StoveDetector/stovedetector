@@ -88,7 +88,7 @@ void safetyTask(void*) {
     ocfg.duration = cfg.timeout_s;
     ocfg.room_temp_c = cfg.room_c;
     // Keep large fixed buffers in static BSS rather than on the task stack.
-    static sd::ThermalObserver obs(ocfg);
+    static sd::HotSpotTracker tracker(ocfg);
     static sd::ThermalMotionDetector motion_det;
     static sd::HandCover hand_cover;
     static sd::AlarmInput alarm_in;
@@ -108,7 +108,6 @@ void safetyTask(void*) {
     }
 
     static float frame[sd::kPixels];
-    bool initialized = false;
     bool was_alarm = false;
     double snooze_until = 0.0;
     double last_buzz = -1e9;
@@ -131,9 +130,10 @@ void safetyTask(void*) {
         settings::Data next_cfg;
         if (settings::tryGet(&next_cfg)) {
             cfg = next_cfg;
-            obs.cfg.hot_threshold = cfg.hot_c;
-            obs.cfg.duration = cfg.timeout_s;
-            obs.cfg.room_temp_c = cfg.room_c;
+            ocfg.hot_threshold = cfg.hot_c;
+            ocfg.duration = cfg.timeout_s;
+            ocfg.room_temp_c = cfg.room_c;
+            tracker.setConfig(ocfg);
             sd::buildMask(cfg.masks, cfg.mask_count, mask);
         }
 
@@ -216,22 +216,23 @@ void safetyTask(void*) {
         }
 
         const bool motion = !hand_cover.covered() && motion_det.update(frame);
-        if (motion) obs.resetTimer(now);
+        if (motion) tracker.resetTimers(now);
 
         float hot_temp = 0.0f;
         int hot_r = 0, hot_c = 0;
         const bool have_hot = alarm_in.update(frame, cfg.mask_count > 0 ? mask : nullptr, now, &hot_temp, &hot_r, &hot_c);
         if (have_hot) {
-            initialized = sd::stepObserver(obs, alarm_in, initialized, hot_temp, now);
-            if (have_carry) {
-                obs.restoreElapsed(carry_elapsed, now, &carry_state);
+            const bool* active_mask = alarm_in.guarding() ? nullptr : (cfg.mask_count > 0 ? mask : nullptr);
+            tracker.update(frame, active_mask, false, alarm_in.changed(), hot_temp, hot_r, hot_c, room_med, now);
+            if (have_carry && tracker.restorePrimaryElapsed(carry_elapsed, now, &carry_state)) {
                 have_carry = false;
             }
         }
 
-        saveRtcCarry(obs, now);
+        const sd::HotSpotSummary sum = tracker.summarize(now, room_med);
+        saveRtcCarry(tracker.winningObserver(now, room_med), now);
 
-        const sd::ObserverTelemetry telem = obs.telemetry(now);
+        const sd::ObserverTelemetry telem = sum.telemetry;
         const bool snoozed = snooze_until > now;
         const bool is_alarm = (telem.phase == sd::Phase::Alarm);
 

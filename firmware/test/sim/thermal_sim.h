@@ -321,23 +321,19 @@ public:
     PipelineStep step(float* frame, double now);
 
     const PipelineSummary& summary() const { return summary_; }
-    const sd::ThermalObserver& observer() const { return obs_; }
+    const sd::ThermalObserver& observer() const { return tracker_.globalObserver(); }
+    const sd::HotSpotTracker& tracker() const { return tracker_; }
     const sd::ThermalMotionDetector& motionDetector() const { return motion_det_; }
     const sd::HandCover& handCover() const { return hand_cover_; }
     const sd::AlarmInput& alarmInput() const { return alarm_in_; }
 
 private:
-    sd::ThermalObserver obs_;
-    sd::ThermalObserver obs2_;
-    sd::SecondaryHotSpot secondary_;
-    int obs1_r_ = -1, obs1_c_ = -1, obs2_r_ = -1, obs2_c_ = -1;
-    bool obs2_init_ = false;
+    sd::HotSpotTracker tracker_;
     sd::ThermalMotionDetector motion_det_;
     sd::HandCover hand_cover_;
     sd::AlarmInput alarm_in_;
     bool has_mask_ = false;
     bool mask_[sd::kPixels] = {};
-    bool initialized_ = false;
     bool has_prev_phase_ = false;
     sd::Phase prev_phase_ = sd::Phase::Idle;
     PipelineSummary summary_{};

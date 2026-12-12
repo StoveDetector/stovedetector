@@ -57,6 +57,84 @@ private:
     bool vis_[kPixels];
 };
 
+// Generalized N-burner (up to kMaxHotSpots = 10, covering 4-8 burner ranges +
+// rim seepage lobes) downhill-watershed peak tracker + persistent peak-position
+// ThermalObserver pool. Zero heap, zero burner calibration, and immune to
+// blob-shape distortion because each track feeds its island's local peak
+// pixel temperature rather than a segmented blob mean.
+constexpr int kMaxHotSpots = 10;
+
+struct HotPeak {
+    float temp;
+    int row;
+    int col;
+};
+
+struct HotSpotSummary {
+    Phase phase;
+    ObserverTelemetry telemetry;
+    float temp_c;
+    float cool_eta_s;
+    int active_tracks;
+    int winning_index;
+    bool any_running;
+    bool any_expired;
+};
+
+// Estimated seconds to cool passively from temp_c to hot_c given ambient_c and tau_s.
+// Returns < 0 when invalid/flat (tau_s <= 0, non-finite, or > 12000 s), and 0 within cooling band.
+double computeCoolEtaS(double temp_c, double ambient_c, double hot_c, double tau_s);
+
+class HotSpotTracker {
+public:
+    explicit HotSpotTracker(const ObserverConfig& cfg = ObserverConfig());
+
+    void setConfig(const ObserverConfig& cfg);
+    void setThresholds(double primary_hot_c, double secondary_hot_c);
+    void resetTimers(double now);
+    bool restorePrimaryElapsed(double elapsed, double now, const ObserverCarryState* carry = nullptr);
+
+    // Extract up to max_k distinct local thermal peaks via 4-connected downhill
+    // watershed (stops at inter-burner thermal valleys even over hot cooktops).
+    int findPeaks(const float* frame, const bool* mask, float floor_c, int min_dist_px, float tol_c,
+                  HotPeak* out, int max_k, const HotPeak* forced_primary = nullptr);
+
+    // Step all active tracks from the current frame. Pass single_only = true when
+    // monitoring a single calibrated spot (e.g. oven vent isolation).
+    void update(const float* frame, const bool* mask, bool single_only, bool input_changed,
+                float primary_temp, int primary_row, int primary_col, float ambient_c, double now);
+
+    // Arbitrate stove-wide state: Alarm > Watching (with 10s anti-flicker debounce
+    // for newborn secondary spots while another burner cools) > Cooling (slowest
+    // cool-limiting pot by cool_eta_s) > Idle.
+    HotSpotSummary summarize(double now, float ambient_c) const;
+    const ThermalObserver& winningObserver(double now, float ambient_c) const;
+    ObserverCarryState winningCarryState(double now, float ambient_c) const;
+    bool anyRunning() const;
+    double winningRemaining(double now, float ambient_c) const;
+
+    const ObserverConfig& config() const { return cfg_; }
+    const ThermalObserver& globalObserver() const { return global_obs_; }
+    const ThermalObserver& track(int i) const { return obs_[i]; }
+    int trackRow(int i) const { return r_[i]; }
+    int trackCol(int i) const { return c_[i]; }
+    bool trackActive(int i) const { return active_[i]; }
+
+private:
+    ObserverConfig cfg_;
+    ThermalObserver global_obs_;
+    bool global_init_ = false;
+    ThermalObserver obs_[kMaxHotSpots];
+    bool active_[kMaxHotSpots] = {};
+    bool init_[kMaxHotSpots] = {};
+    int r_[kMaxHotSpots] = {};
+    int c_[kMaxHotSpots] = {};
+    bool initialized_ = false;
+    bool single_only_ = false;
+    uint16_t queue_[kPixels] = {};
+    bool claimed_[kPixels] = {};
+};
+
 // The frame's median pixel: "the room" for the oven watch (OvenWatch, OvenRule)
 // and the long-warm notice. Allocation-free (a frame-sized copy on the stack).
 float frameMedian(const float* frame);
