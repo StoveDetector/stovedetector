@@ -22,6 +22,7 @@ void ThermalObserver::initState(double t, double now, double room) {
     carried_s = 0.0;
     latched = false;
     onset_latched = false;
+    onset_hold_floor_c = 0.0;
     idle_trough_c = t;
     onset_anchor_c = t;
     first_raw_hot_time = 0.0;
@@ -53,15 +54,25 @@ void ThermalObserver::resetEstimator(double t, double now) {
 }
 
 double ThermalObserver::activeThreshold() const {
-    if (onset_latched && cfg.max_heat_tau_s > 0.0 && cfg.hot_threshold > cfg.onset_floor_c) {
-        return std::min(cfg.hot_threshold, std::max(cfg.onset_floor_c - 3.0, room_temp_c + cfg.onset_excess_c - 5.0));
+    if (onset_latched && cfg.max_heat_tau_s > 0.0) {
+        if (onset_hold_floor_c > 0.0 && cfg.hot_threshold > onset_hold_floor_c) {
+            return onset_hold_floor_c;
+        }
+        if (cfg.hot_threshold > cfg.onset_floor_c) {
+            return std::min(cfg.hot_threshold, std::max(cfg.onset_floor_c - 3.0, room_temp_c + cfg.onset_excess_c - 5.0));
+        }
     }
     return cfg.hot_threshold;
 }
 
-void ThermalObserver::stepPreHotEstimator(double t, double now) {
-    if (cfg.max_heat_tau_s <= 0.0 || cfg.hot_threshold <= cfg.onset_floor_c + 5.0) {
+void ThermalObserver::stepPreHotEstimator(double t, double now, bool compact_spot) {
+    const bool std_enabled = (cfg.max_heat_tau_s > 0.0 && cfg.hot_threshold > cfg.onset_floor_c + 5.0);
+    const bool cmp_enabled = (compact_spot && cfg.max_heat_tau_s > 0.0 &&
+                              cfg.compact_max_heat_tau_s > 0.0 &&
+                              cfg.hot_threshold > cfg.compact_onset_floor_c + 5.0);
+    if (!std_enabled && !cmp_enabled) {
         onset_latched = false;
+        onset_hold_floor_c = 0.0;
         return;
     }
     if (!has_smooth) {
@@ -106,11 +117,24 @@ void ThermalObserver::stepPreHotEstimator(double t, double now) {
     }
 
     const double floor_c = std::max(cfg.onset_floor_c, room_temp_c + cfg.onset_excess_c);
-    if (temp >= floor_c && smooth_c >= floor_c &&
+    if (std_enabled && temp >= floor_c && smooth_c >= floor_c &&
         (smooth_c - idle_trough_c) >= cfg.min_heat_rise_c &&
         s0 >= cfg.min_obs_weight &&
         rate_per_s >= (1.0 / cfg.max_heat_tau_s)) {
         onset_latched = true;
+        onset_hold_floor_c = std::min(cfg.hot_threshold,
+                                      std::max(cfg.onset_floor_c - 3.0, room_temp_c + cfg.onset_excess_c - 5.0));
+    } else if (cmp_enabled) {
+        const double cmp_floor_c = std::max(cfg.compact_onset_floor_c, room_temp_c + cfg.compact_onset_excess_c);
+        if (temp >= cmp_floor_c && smooth_c >= cmp_floor_c &&
+            (smooth_c - idle_trough_c) >= cfg.compact_min_rise_c &&
+            s0 >= cfg.min_obs_weight &&
+            rate_per_s >= (1.0 / cfg.compact_max_heat_tau_s)) {
+            onset_latched = true;
+            onset_hold_floor_c = std::min(cfg.hot_threshold,
+                                          std::max(cfg.compact_onset_floor_c - 3.0,
+                                                   room_temp_c + cfg.compact_onset_excess_c - 3.0));
+        }
     }
 }
 
@@ -129,6 +153,7 @@ void ThermalObserver::rebase(double t, double now) {
     if (!std::isfinite(t) || !std::isfinite(now)) return;
     temp = t;
     onset_latched = false;
+    onset_hold_floor_c = 0.0;
     idle_trough_c = t;
     onset_anchor_c = t;
     first_raw_hot_time = (t >= cfg.hot_threshold) ? now : 0.0;
@@ -219,7 +244,7 @@ void ThermalObserver::solveRls() {
     }
 }
 
-void ThermalObserver::update(double t, double now, double room) {
+void ThermalObserver::update(double t, double now, double room, bool compact_spot) {
     if (!std::isfinite(t) || !std::isfinite(now)) return;
     if (std::isfinite(room) && room > -1e8) room_temp_c = room;
     temp = t;
@@ -235,7 +260,7 @@ void ThermalObserver::update(double t, double now, double room) {
     }
     bool stepped_prehot = false;
     if (timer_start == 0.0 && t < cfg.hot_threshold) {
-        stepPreHotEstimator(t, now);
+        stepPreHotEstimator(t, now, compact_spot);
         stepped_prehot = true;
     }
     const bool is_hot = computeHot(now);
@@ -267,6 +292,7 @@ void ThermalObserver::update(double t, double now, double room) {
         latched = false;
         cooling = false;
         onset_latched = false;
+        onset_hold_floor_c = 0.0;
         first_raw_hot_time = 0.0;
         raw_hot_off_time = 0.0;
         return;
@@ -324,6 +350,7 @@ void ThermalObserver::update(double t, double now, double room) {
             // Graduated from early pre-65C heating onset into the primary hot_threshold band:
             // keep Watching continuous and anchor the standard deadline at the raw 65C crossing.
             onset_latched = false;
+            onset_hold_floor_c = 0.0;
             if (carried_s == 0.0 && !latched) {
                 timer_start = (first_raw_hot_time > 0.0) ? first_raw_hot_time : now;
             }

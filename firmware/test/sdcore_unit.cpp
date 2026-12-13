@@ -488,7 +488,42 @@ static void testEarlyHeatingOnset() {
         assert(obs.phase() == sd::Phase::Idle);
     }
 
-    std::printf("PASS ThermalObserver early heating onset (stainless low pot, hot-mug step rejection, sun drift, kettle cooldown)\n");
+    // 5. Far-mounted (2.4 m) compact 2x2 px pot climbing 24 -> 43.8 C (< 45 C and < 65 C)
+    //    must catch Watching and alarm via HotSpotTracker, whereas an identical-temperature
+    //    broad 6x6 px (36 px) diffuse plume / sun patch stays Idle.
+    for (int broad = 0; broad <= 1; ++broad) {
+        sd::HotSpotTracker tr(cfg);
+        double now = 1000.0;
+        bool saw_watch = false;
+        for (int k = 0; k <= 760 * 4; ++k) {
+            const double s = k * 0.25;
+            now = 1000.0 + s;
+            const float peak = static_cast<float>(24.0 + 19.8 * (1.0 - std::exp(-s / 95.0)));
+            float f[sd::kPixels];
+            fillFrame(f, 24.0f);
+            if (!broad) {
+                f[12 * sd::kCols + 15] = peak;
+                f[12 * sd::kCols + 16] = peak - 1.5f;
+                f[13 * sd::kCols + 15] = peak - 2.0f;
+            } else {
+                for (int r = 9; r <= 14; ++r)
+                    for (int c = 13; c <= 18; ++c) f[r * sd::kCols + c] = peak;
+            }
+            float pmax = 0.0f;
+            int pr = -1, pc = -1;
+            assert(sd::maskedMax(f, nullptr, &pmax, &pr, &pc));
+            tr.update(f, nullptr, false, false, pmax, pr, pc, 24.0f, now);
+            const auto sum = tr.summarize(now, 24.0f);
+            if (sum.phase == sd::Phase::Watching) saw_watch = true;
+            if (broad) assert(sum.phase == sd::Phase::Idle && !sum.any_expired);
+        }
+        const auto fin = tr.summarize(now, 24.0f);
+        if (!broad) {
+            assert(saw_watch && fin.any_expired && fin.phase == sd::Phase::Alarm);
+        }
+    }
+
+    std::printf("PASS ThermalObserver early heating onset (stainless low pot, far-mount 38C spot, hot-mug, sun drift, kettle)\n");
 }
 
 static void testHotSpotTracker() {

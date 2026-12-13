@@ -47,6 +47,10 @@ struct ObserverConfig {
     double min_heat_rise_c = 6.0;      // degC: smoothed climb above idle trough required for early heating onset
     double onset_floor_c = 45.0;       // degC: minimum absolute surface temp for early heating onset
     double onset_excess_c = 20.0;      // degC: minimum excess above room_temp_c for early heating onset
+    double compact_onset_floor_c = 37.5;    // degC: floor for verified compact (<=8 px, >=10 C ring contrast) far-mount onset
+    double compact_onset_excess_c = 13.0;   // degC: excess above room_temp_c for compact far-mount onset
+    double compact_min_rise_c = 5.0;        // degC: smoothed climb above idle trough for compact far-mount onset
+    double compact_max_heat_tau_s = 550.0;  // s: slowest normalized heating tau for compact far-mount onset (<=0 disables)
 };
 
 // Plain-POD RTC snapshot: survives crash/WDT resets without granting extra time.
@@ -76,7 +80,7 @@ public:
     ObserverConfig cfg;
 
     void initState(double temp, double now, double room_temp_c = -1e9);
-    void update(double temp, double now, double room_temp_c = -1e9);
+    void update(double temp, double now, double room_temp_c = -1e9, bool compact_spot = false);
     void rebase(double temp, double now);
     void resetTimer(double now);
     void restoreElapsed(double elapsed, double now, const ObserverCarryState* carry = nullptr);
@@ -118,13 +122,14 @@ public:
     bool onset_latched = false;
     double idle_trough_c = 0.0;
     double onset_anchor_c = 0.0;
+    double onset_hold_floor_c = 0.0;
     double first_raw_hot_time = 0.0;
     double raw_hot_off_time = 0.0;
 
 private:
     double logExcess(double t) const;
     double activeThreshold() const;
-    void stepPreHotEstimator(double t, double now);
+    void stepPreHotEstimator(double t, double now, bool compact_spot);
     bool computeHot(double now);
     void resetEstimator(double t, double now);
     void solveRls();

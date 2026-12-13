@@ -331,11 +331,49 @@ float localUnmaskedMax3x3(const float* frame, const bool* mask, int r, int c, fl
     return std::isfinite(best) ? best : fallback;
 }
 
+// O(1) 9x9 (81-pixel) point-source check around (pr, pc) for far-mounted / grazing-angle
+// burners (<= 8 px half-maximum footprint and >= 10 C contrast above the 9x9 perimeter).
+// Rejects broad diffuse warmers (sun patches, dishwasher plumes, human bodies).
+bool isCompactPointSource(const float* frame, const bool* mask, int pr, int pc, float pmax, float ambient_c) {
+    if (!frame || pr < 0 || pr >= kRows || pc < 0 || pc >= kCols) return false;
+    if (!std::isfinite(pmax) || !std::isfinite(ambient_c) || (pmax - ambient_c) < 13.0f) return false;
+    const float half_c = ambient_c + 0.5f * (pmax - ambient_c);
+    int fwhm_px = 0;
+    float ring4[32];
+    int rn = 0;
+    for (int dr = -4; dr <= 4; ++dr) {
+        const int nr = pr + dr;
+        if (nr < 0 || nr >= kRows) continue;
+        for (int dc = -4; dc <= 4; ++dc) {
+            const int nc = pc + dc;
+            if (nc < 0 || nc >= kCols) continue;
+            const int idx = nr * kCols + nc;
+            if (mask && mask[idx]) continue;
+            const float v = frame[idx];
+            if (!std::isfinite(v)) continue;
+            if (v >= half_c) {
+                if (++fwhm_px > 8) return false;
+            }
+            if (std::max(std::abs(dr), std::abs(dc)) == 4) {
+                ring4[rn++] = v;
+            }
+        }
+    }
+    if (fwhm_px < 1 || rn < 4) return false;
+    std::nth_element(ring4, ring4 + rn / 2, ring4 + rn);
+    return (pmax - ring4[rn / 2]) >= 10.0f;
+}
+
 }  // namespace
 
 void HotSpotTracker::update(const float* frame, const bool* mask, bool single_only, bool input_changed,
                             float primary_temp, int primary_row, int primary_col, float ambient_c, double now) {
     single_only_ = single_only;
+    const bool check_compact = (!single_only && global_init_ && !global_obs_.isRunning() &&
+                                primary_temp >= static_cast<float>(cfg_.compact_onset_floor_c - 0.5) &&
+                                primary_temp < static_cast<float>(cfg_.hot_threshold));
+    const bool compact_spot = check_compact &&
+                              isCompactPointSource(frame, mask, primary_row, primary_col, primary_temp, ambient_c);
 
     // Unsegmented fail-safe observer over primary_temp: guarantees that flickering
     // rings or shifting peaks never lose total cooktop timeout tracking when not cooling.
@@ -344,7 +382,7 @@ void HotSpotTracker::update(const float* frame, const bool* mask, bool single_on
         global_init_ = true;
     } else {
         if (input_changed) global_obs_.rebase(primary_temp, now);
-        global_obs_.update(primary_temp, now, ambient_c);
+        global_obs_.update(primary_temp, now, ambient_c, compact_spot);
     }
 
     if (single_only) {
@@ -555,7 +593,7 @@ void HotSpotTracker::update(const float* frame, const bool* mask, bool single_on
     // current on primary_temp so idle diagnostics/rebase stay seamless.
     if (!any_active) {
         if (input_changed) obs_[0].rebase(primary_temp, now);
-        obs_[0].update(primary_temp, now, ambient_c);
+        obs_[0].update(primary_temp, now, ambient_c, compact_spot);
         init_[0] = true;
     }
 }
