@@ -129,10 +129,11 @@ private:
     bool init_[kMaxHotSpots] = {};
     int r_[kMaxHotSpots] = {};
     int c_[kMaxHotSpots] = {};
+    double spawn_time_[kMaxHotSpots] = {};
     bool initialized_ = false;
     bool single_only_ = false;
     uint16_t queue_[kPixels] = {};
-    bool claimed_[kPixels] = {};
+    int8_t basin_[kPixels] = {};
 };
 
 // The frame's median pixel: "the room" for the oven watch (OvenWatch, OvenRule)

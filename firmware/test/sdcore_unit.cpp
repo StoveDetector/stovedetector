@@ -750,12 +750,14 @@ static void testRealHardwareFrameCubes(const std::string& frames_dir) {
         cfg.duration = 300.0;
         sd::HotSpotTracker tr(cfg);
         int max_active = 0;
+        int cooldown_flips = 0;
         double peak_temp = 0.0;
         sd::Phase last_phase = sd::Phase::Idle;
         for (size_t f = 0; f < n_frames; ++f) {
             float* fr = &cube[f * sd::kPixels];
             sd::sanitizeFrame(fr);
-            const double now = 100.0 + static_cast<double>(f) * 2.0;
+            const double dt = static_cast<double>(f) * 2.0;
+            const double now = 100.0 + dt;
             const float amb = sd::frameMedian(fr);
             float pmax = 0.0f;
             int pr = -1, pc = -1;
@@ -766,10 +768,14 @@ static void testRealHardwareFrameCubes(const std::string& frames_dir) {
             assert(std::isfinite(sum.temp_c));
             assert(sum.phase != sd::Phase::Cooling || std::isfinite(sum.cool_eta_s));
             if (sum.active_tracks > max_active) max_active = sum.active_tracks;
+            if (dt >= 400.0 && last_phase == sd::Phase::Cooling && sum.phase == sd::Phase::Watching) {
+                ++cooldown_flips;
+            }
             last_phase = sum.phase;
         }
         assert(max_active >= 3);
         assert(peak_temp > 200.0);
+        assert(cooldown_flips == 0);
         assert(last_phase == sd::Phase::Idle);
     }
 

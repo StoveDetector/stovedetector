@@ -188,6 +188,7 @@ HotSpotTracker::HotSpotTracker(const ObserverConfig& cfg) : cfg_(cfg), global_ob
         init_[k] = false;
         r_[k] = -1;
         c_[k] = -1;
+        spawn_time_[k] = 0.0;
     }
 }
 
@@ -241,7 +242,7 @@ bool HotSpotTracker::restorePrimaryElapsed(double elapsed, double now, const Obs
 int HotSpotTracker::findPeaks(const float* frame, const bool* mask, float floor_c, int min_dist_px, float tol_c,
                               HotPeak* out, int max_k, const HotPeak* forced_primary) {
     if (max_k <= 0) return 0;
-    std::fill(claimed_, claimed_ + kPixels, false);
+    std::fill(basin_, basin_ + kPixels, static_cast<int8_t>(-1));
     int count = 0;
     const int min_d2 = min_dist_px * min_dist_px;
     const int drs[4] = {-1, 1, 0, 0};
@@ -258,7 +259,7 @@ int HotSpotTracker::findPeaks(const float* frame, const bool* mask, float floor_
             best_t = forced_primary->temp;
         } else {
             for (int i = 0; i < kPixels; ++i) {
-                if (claimed_[i] || (mask && mask[i])) continue;
+                if (basin_[i] >= 0 || (mask && mask[i])) continue;
                 const float t = frame[i];
                 if (!std::isfinite(t) || !(t > best_t)) continue;
                 const int r = i / kCols;
@@ -280,12 +281,13 @@ int HotSpotTracker::findPeaks(const float* frame, const bool* mask, float floor_
         if (best_i < 0) break;
         const int pr = best_i / kCols;
         const int pc = best_i % kCols;
+        const int8_t p_idx = static_cast<int8_t>(count);
         out[count++] = HotPeak{best_t, pr, pc};
 
         // 4-connected downhill watershed BFS: flows down cooling sides and stops
         // dead at thermal valleys between neighboring burners/pots.
         int head = 0, tail = 0;
-        claimed_[best_i] = true;
+        basin_[best_i] = p_idx;
         queue_[tail++] = static_cast<uint16_t>(best_i);
         while (head < tail) {
             const int u = queue_[head++];
@@ -297,11 +299,11 @@ int HotSpotTracker::findPeaks(const float* frame, const bool* mask, float floor_
                 const int nc = uc + dcs[d];
                 if (nr < 0 || nr >= kRows || nc < 0 || nc >= kCols) continue;
                 const int v = nr * kCols + nc;
-                if (claimed_[v] || (mask && mask[v])) continue;
+                if (basin_[v] >= 0 || (mask && mask[v])) continue;
                 const float vt = frame[v];
                 const float tol = std::max(tol_c, 0.08f * std::max(0.0f, ut - floor_c));
                 if (std::isfinite(vt) && vt >= floor_c && vt <= ut + tol) {
-                    claimed_[v] = true;
+                    basin_[v] = p_idx;
                     queue_[tail++] = static_cast<uint16_t>(v);
                 }
             }
@@ -309,6 +311,27 @@ int HotSpotTracker::findPeaks(const float* frame, const bool* mask, float floor_
     }
     return count;
 }
+
+namespace {
+
+float localUnmaskedMax3x3(const float* frame, const bool* mask, int r, int c, float fallback) {
+    if (r < 0 || r >= kRows || c < 0 || c >= kCols) return fallback;
+    float best = -std::numeric_limits<float>::infinity();
+    for (int dr = -1; dr <= 1; ++dr) {
+        const int nr = r + dr;
+        if (nr < 0 || nr >= kRows) continue;
+        for (int dc = -1; dc <= 1; ++dc) {
+            const int nc = c + dc;
+            if (nc < 0 || nc >= kCols) continue;
+            const int idx = nr * kCols + nc;
+            if (mask && mask[idx]) continue;
+            if (std::isfinite(frame[idx]) && frame[idx] > best) best = frame[idx];
+        }
+    }
+    return std::isfinite(best) ? best : fallback;
+}
+
+}  // namespace
 
 void HotSpotTracker::update(const float* frame, const bool* mask, bool single_only, bool input_changed,
                             float primary_temp, int primary_row, int primary_col, float ambient_c, double now) {
@@ -336,30 +359,34 @@ void HotSpotTracker::update(const float* frame, const bool* mask, bool single_on
         init_[0] = true;
         r_[0] = primary_row;
         c_[0] = primary_col;
+        if (spawn_time_[0] <= 0.0) spawn_time_[0] = now;
         for (int k = 1; k < kMaxHotSpots; ++k) {
             if (active_[k] || init_[k] || obs_[k].isRunning()) {
-                obs_[k].initState(ambient_c, now);
+                obs_[k].initState(ambient_c, now, ambient_c);
             }
             active_[k] = false;
             init_[k] = false;
             r_[k] = -1;
             c_[k] = -1;
+            spawn_time_[k] = 0.0;
         }
         return;
     }
 
     if (!initialized_) {
-        obs_[0].initState(primary_temp, now);
+        obs_[0].initState(primary_temp, now, ambient_c);
         active_[0] = (primary_temp >= cfg_.hot_threshold);
         init_[0] = true;
         r_[0] = active_[0] ? primary_row : -1;
         c_[0] = active_[0] ? primary_col : -1;
+        spawn_time_[0] = active_[0] ? now : 0.0;
         for (int k = 1; k < kMaxHotSpots; ++k) {
-            obs_[k].initState(ambient_c, now);
+            obs_[k].initState(ambient_c, now, ambient_c);
             active_[k] = false;
             init_[k] = false;
             r_[k] = -1;
             c_[k] = -1;
+            spawn_time_[k] = 0.0;
         }
         initialized_ = true;
         return;
@@ -375,12 +402,18 @@ void HotSpotTracker::update(const float* frame, const bool* mask, bool single_on
                        : 0;
 
     // Pass 1: greedily match live hot tracks within 5 px (d2 <= 25) so a cold/dying
-    // track cannot steal a peak from an actively hot burner (then Pass 2 reconnects
-    // recovering cold/occluded tracks within 3 px -> d2 <= 9).
+    // track cannot steal a peak from an actively hot burner.
+    // Pass 1b: match wide-pan rim peak shifts (d2 <= 100) when the track's pixel lies
+    // inside that unmatched peak's own downhill watershed basin.
+    // Pass 2: reconnect recovering cold/occluded tracks within 3 px (d2 <= 9).
     int match_pk[kMaxHotSpots];
-    for (int k = 0; k < kMaxHotSpots; ++k) match_pk[k] = -1;
+    int pk_owner[kMaxHotSpots];
+    for (int k = 0; k < kMaxHotSpots; ++k) {
+        match_pk[k] = -1;
+        pk_owner[k] = -1;
+    }
     bool pk_used[kMaxHotSpots] = {};
-    auto matchStage = [&](bool hot_stage, int max_d2_excl) {
+    auto matchStage = [&](bool hot_stage, int max_d2_excl, bool require_same_basin) {
         for (int pass = 0; pass < kMaxHotSpots; ++pass) {
             int best_k = -1, best_p = -1;
             float best_score = 1e9f;
@@ -388,12 +421,18 @@ void HotSpotTracker::update(const float* frame, const bool* mask, bool single_on
                 if (!active_[k] || match_pk[k] >= 0 || r_[k] < 0 || c_[k] < 0) continue;
                 const bool is_hot = obs_[k].temp >= obs_[k].cfg.hot_threshold;
                 if (is_hot != hot_stage) continue;
+                const int b = (r_[k] < kRows && c_[k] < kCols) ? basin_[r_[k] * kCols + c_[k]] : -1;
                 for (int p = 0; p < np; ++p) {
                     if (pk_used[p]) continue;
+                    if (require_same_basin && b != p) continue;
                     const int dr = peaks[p].row - r_[k];
                     const int dc = peaks[p].col - c_[k];
                     const int d2 = dr * dr + dc * dc;
                     if (d2 >= max_d2_excl) continue;
+                    // Never let an active hot track jump > 2 px onto a sub-threshold cold remnant peak.
+                    if (hot_stage && d2 > 4 && peaks[p].temp < static_cast<float>(obs_[k].cfg.hot_threshold - 2.0)) {
+                        continue;
+                    }
                     const float dtemp = std::fabs(peaks[p].temp - static_cast<float>(obs_[k].temp));
                     const float score = static_cast<float>(d2) + 0.5f * dtemp;
                     if (score < best_score) {
@@ -405,11 +444,13 @@ void HotSpotTracker::update(const float* frame, const bool* mask, bool single_on
             }
             if (best_k < 0) break;
             match_pk[best_k] = best_p;
+            pk_owner[best_p] = best_k;
             pk_used[best_p] = true;
         }
     };
-    matchStage(true, 26);
-    matchStage(false, 10);
+    matchStage(true, 26, false);
+    matchStage(true, 101, true);
+    matchStage(false, 10, false);
 
     // Spawn free track slots for any newly hot unmatched peak.
     for (int p = 0; p < np; ++p) {
@@ -419,14 +460,65 @@ void HotSpotTracker::update(const float* frame, const bool* mask, bool single_on
                 const double hot_c = obs_[k].cfg.hot_threshold;
                 if (peaks[p].temp >= hot_c) {
                     match_pk[k] = p;
+                    pk_owner[p] = k;
                     pk_used[p] = true;
                     active_[k] = true;
                     init_[k] = false;
                     r_[k] = peaks[p].row;
                     c_[k] = peaks[p].col;
+                    spawn_time_[k] = now;
                 }
                 break;
             }
+        }
+    }
+
+    // Deduplicate unmatched tracks whose pixel merged into another active peak's
+    // downhill watershed basin or 5 px min_dist exclusion disc (prevents stacked zombie tracks).
+    for (int k = 0; k < kMaxHotSpots; ++k) {
+        if (!active_[k] || match_pk[k] >= 0 || r_[k] < 0 || c_[k] < 0) continue;
+        int merged_p = (r_[k] < kRows && c_[k] < kCols) ? basin_[r_[k] * kCols + c_[k]] : -1;
+        if (merged_p < 0) {
+            int best_d2 = 25;
+            for (int p = 0; p < np; ++p) {
+                const int dr = peaks[p].row - r_[k];
+                const int dc = peaks[p].col - c_[k];
+                const int d2 = dr * dr + dc * dc;
+                if (d2 < best_d2) {
+                    best_d2 = d2;
+                    merged_p = p;
+                }
+            }
+        }
+        if (merged_p >= 0 && merged_p < np && pk_owner[merged_p] >= 0 && pk_owner[merged_p] != k) {
+            const int dst = pk_owner[merged_p];
+            if (spawn_time_[k] > 0.0 && (spawn_time_[dst] <= 0.0 || spawn_time_[k] < spawn_time_[dst])) {
+                spawn_time_[dst] = spawn_time_[k];
+            }
+            if (init_[k] && init_[dst]) {
+                if (obs_[k].isExpired()) obs_[dst].latched = true;
+                if (obs_[k].cooling && !obs_[dst].cooling && (now - spawn_time_[dst] < 60.0 || obs_[dst].elapsed(now) < 60.0)) {
+                    const double dst_hot = obs_[dst].cfg.hot_threshold;
+                    obs_[dst] = obs_[k];
+                    obs_[dst].cfg.hot_threshold = dst_hot;
+                } else if (!obs_[k].cooling && !obs_[dst].cooling &&
+                           obs_[k].isRunning() && obs_[dst].isRunning() &&
+                           obs_[k].elapsed(now) > obs_[dst].elapsed(now)) {
+                    obs_[dst].timer_start = obs_[k].timer_start;
+                    obs_[dst].carried_s = obs_[k].carried_s;
+                }
+            } else if (init_[k] && !init_[dst] && obs_[k].cooling) {
+                const double dst_hot = obs_[dst].cfg.hot_threshold;
+                obs_[dst] = obs_[k];
+                obs_[dst].cfg.hot_threshold = dst_hot;
+                init_[dst] = true;
+            }
+            obs_[k].initState(ambient_c, now, ambient_c);
+            active_[k] = false;
+            init_[k] = false;
+            r_[k] = -1;
+            c_[k] = -1;
+            spawn_time_[k] = 0.0;
         }
     }
 
@@ -434,24 +526,26 @@ void HotSpotTracker::update(const float* frame, const bool* mask, bool single_on
     for (int k = 0; k < kMaxHotSpots; ++k) {
         if (!active_[k]) continue;
         const int p = match_pk[k];
-        const float val = (p >= 0) ? peaks[p].temp : ambient_c;
+        const float val = (p >= 0) ? peaks[p].temp : localUnmaskedMax3x3(frame, mask, r_[k], c_[k], ambient_c);
         if (p >= 0) {
             r_[k] = peaks[p].row;
             c_[k] = peaks[p].col;
         }
         if (!init_[k]) {
-            obs_[k].initState(val, now);
+            obs_[k].initState(val, now, ambient_c);
             if (input_changed) obs_[k].rebase(val, now);
-            obs_[k].update(val, now);
+            obs_[k].update(val, now, ambient_c);
             init_[k] = true;
         } else {
             if (input_changed) obs_[k].rebase(val, now);
-            obs_[k].update(val, now);
+            obs_[k].update(val, now, ambient_c);
         }
-        if (!obs_[k].isRunning() && p < 0) {
+        if (!obs_[k].isRunning()) {
             active_[k] = false;
+            init_[k] = false;
             r_[k] = -1;
             c_[k] = -1;
+            spawn_time_[k] = 0.0;
         } else {
             any_active = true;
         }
@@ -461,7 +555,7 @@ void HotSpotTracker::update(const float* frame, const bool* mask, bool single_on
     // current on primary_temp so idle diagnostics/rebase stay seamless.
     if (!any_active) {
         if (input_changed) obs_[0].rebase(primary_temp, now);
-        obs_[0].update(primary_temp, now);
+        obs_[0].update(primary_temp, now, ambient_c);
         init_[0] = true;
     }
 }
@@ -510,7 +604,10 @@ HotSpotSummary HotSpotTracker::summarize(double now, float ambient_c) const {
     out.any_running = out.any_running || global_obs_.isRunning();
     out.active_tracks = active_count;
 
-    const double newborn_debounce_s = std::min(10.5, 0.5 * cfg_.duration);
+    const double rls_warmup_s = (cfg_.min_obs_weight > 0.0 && cfg_.min_obs_weight < 1.0)
+                                    ? (-cfg_.window_s * std::log(1.0 - cfg_.min_obs_weight) + 2.0 * cfg_.smooth_tc_s)
+                                    : 10.5;
+    const double newborn_debounce_s = std::min(std::max(10.5, rls_warmup_s), 0.5 * cfg_.duration);
     int win = -1;
     int win_rank = -1;
     ObserverTelemetry win_tel{};
@@ -523,12 +620,17 @@ HotSpotSummary HotSpotTracker::summarize(double now, float ambient_c) const {
         const ObserverTelemetry tel = obs_[k].telemetry(now);
         int r = trackerPhaseRank(tel.phase);
         // Anti-flicker debounce: while another burner is visibly cooling,
-        // require a newborn secondary spot to remain hot past ~10.5s before
-        // overriding Cooling -> Watching (and suppress transient cold spikes
-        // expiring within hot_off_delay; zero delay to Alarm).
-        if (any_cooling && tel.phase == Phase::Watching &&
-            (tel.elapsed_s < newborn_debounce_s ||
-             (tel.elapsed_s < 15.0 && obs_[k].temp < obs_[k].cfg.hot_threshold))) {
+        // wait out the EW-RLS warmup window (-window_s * ln(1 - min_obs_weight) + 2 * smooth_tc_s)
+        // before a newly spawned non-climbing secondary spot overrides Cooling -> Watching,
+        // and never let a sub-threshold dying track override Cooling (zero delay to Alarm).
+        const double track_age_s = (spawn_time_[k] > 0.0 && now >= spawn_time_[k])
+                                       ? (now - spawn_time_[k])
+                                       : tel.elapsed_s;
+        const bool actively_climbing = (cfg_.max_heat_tau_s > 0.0) &&
+                                       (obs_[k].s0 >= cfg_.min_obs_weight) &&
+                                       (tel.rate_per_s >= (1.0 / cfg_.max_heat_tau_s));
+        if (any_cooling && tel.phase == Phase::Watching && !actively_climbing &&
+            (track_age_s < newborn_debounce_s || obs_[k].temp < obs_[k].cfg.hot_threshold)) {
             r = 0;
         }
         const double eta = (tel.phase == Phase::Cooling)
@@ -563,9 +665,9 @@ HotSpotSummary HotSpotTracker::summarize(double now, float ambient_c) const {
     // Fail-safe backstop: unless all active segmented pots are stably cooling,
     // allow the unsegmented global observer over primary_temp to compete so a
     // wide flickering gas ring or hopping hotspot can never reset the deadline.
+    if (global_obs_.isExpired()) out.any_expired = true;
     const bool tracks_all_cooling = (active_count > 0) && (win_tel.phase == Phase::Cooling) && !out.any_expired;
     if (!tracks_all_cooling) {
-        if (global_obs_.isExpired()) out.any_expired = true;
         const ObserverTelemetry gtel = global_obs_.telemetry(now);
         const int gr = trackerPhaseRank(gtel.phase);
         const double grem = (gtel.remaining_s >= 0.0) ? gtel.remaining_s : 1e18;
