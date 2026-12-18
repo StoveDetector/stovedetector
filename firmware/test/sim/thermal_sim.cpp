@@ -133,6 +133,8 @@ uint64_t computeFullSceneHash(const KitchenScene& s, uint64_t geom_hash) {
     if (s.hand_over_lens.active) {
         h = hashDouble(h, s.hand_over_lens.temp_c);
         h = hashDouble(h, s.hand_over_lens.spread_c);
+        h = hashDouble(h, s.hand_over_lens.rx);
+        h = hashDouble(h, s.hand_over_lens.ry);
     }
     return h;
 }
@@ -720,22 +722,6 @@ void ThermalRenderer::renderClean(const KitchenScene& scene, float* out_frame) c
         return;
     }
 
-    if (scene.hand_over_lens.active) {
-        for (int r = 0; r < sd::kRows; ++r) {
-            for (int c = 0; c < sd::kCols; ++c) {
-                const double nr = (static_cast<double>(r) / (sd::kRows - 1)) - 0.5;
-                const double nc = (static_cast<double>(c) / (sd::kCols - 1)) - 0.5;
-                const double dist2 = nr * nr + nc * nc;
-                const double t_hand = scene.hand_over_lens.temp_c - scene.hand_over_lens.spread_c * dist2;
-                cached_clean_[r * sd::kCols + c] = static_cast<float>(t_hand);
-            }
-        }
-        cached_scene_hash_ = shash;
-        has_clean_cache_ = true;
-        std::memcpy(out_frame, cached_clean_, sizeof(cached_clean_));
-        return;
-    }
-
     double rad[sd::kPixels];
     const int ss = std::max(1, cam_.supersample);
     const int n_rays = ss * ss;
@@ -765,6 +751,22 @@ void ThermalRenderer::renderClean(const KitchenScene& scene, float* out_frame) c
             accum_t4 += evalHitT4(scene, h);
         }
         rad[p] = accum_t4 * inv_n;
+    }
+
+    if (scene.hand_over_lens.active) {
+        const double inv_rx2 = 1.0 / std::max(1e-6, scene.hand_over_lens.rx * scene.hand_over_lens.rx);
+        const double inv_ry2 = 1.0 / std::max(1e-6, scene.hand_over_lens.ry * scene.hand_over_lens.ry);
+        for (int r = 0; r < sd::kRows; ++r) {
+            const double nr = (static_cast<double>(r) / (sd::kRows - 1)) - 0.5;
+            for (int c = 0; c < sd::kCols; ++c) {
+                const double nc = (static_cast<double>(c) / (sd::kCols - 1)) - 0.5;
+                if (nr * nr * inv_ry2 + nc * nc * inv_rx2 <= 1.0) {
+                    const double dist2 = nr * nr + nc * nc;
+                    const double t_hand = scene.hand_over_lens.temp_c - scene.hand_over_lens.spread_c * dist2;
+                    rad[r * sd::kCols + c] = surfaceT4(t_hand, 0.98, scene.room_temp_c);
+                }
+            }
+        }
     }
 
     const double blur = std::clamp(cam_.psf_blur, 0.0, 0.5);

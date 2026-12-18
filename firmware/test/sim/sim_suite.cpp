@@ -585,8 +585,8 @@ CaseResult runOvenVentMaskAndFlareup(const sim::CameraMount& cam) {
 }
 
 // -----------------------------------------------------------------------------
-// Scenario 9: Hand-over-sensor snooze hold (3.5 s -> Step) + double-tap (Clear)
-// Works identically regardless of camera mounting angle because hand fills lens.
+// Scenario 9: Hand-over-sensor snooze hold (2 s -> Step 1, 4 s -> Step 2) + double-tap (Clear)
+// Models a finite palm 2-3 in in front of the lens (peripheral corners still see room/skillet).
 // -----------------------------------------------------------------------------
 CaseResult runHandCoverSnooze(const sim::CameraMount& cam) {
     sim::ThermalRenderer renderer(cam, hashSeed("hand_cover_snooze", cam.name));
@@ -603,10 +603,10 @@ CaseResult runHandCoverSnooze(const sim::CameraMount& cam) {
     for (int k = 0; k <= 60 * 4; ++k) {
         const double s = k * kDt;
         // Baseline settle: 0..20 s
-        // Hold hand over lens: 20.0..23.75 s (3.75 s -> 1 Step event!)
-        // Wait: 23.75..36.0 s (let baseline settle > 5 s)
+        // Hold hand in front of lens: 20.0..24.25 s (4.25 s -> 2 Step events at 2 s & 4 s!)
+        // Wait: 24.25..36.0 s (let baseline settle > 3 s)
         // Double tap: 36.0..36.5 s (tap 1), gap 36.5..37.25 s, 37.25..37.75 s (tap 2 -> Clear!)
-        const bool hold = (s >= 20.0 && s <= 23.75);
+        const bool hold = (s >= 20.0 && s <= 24.25);
         const bool tap1 = (s >= 36.0 && s <= 36.50);
         const bool tap2 = (s >= 37.25 && s <= 37.75);
         scene.hand_over_lens.active = (hold || tap1 || tap2);
@@ -615,14 +615,14 @@ CaseResult runHandCoverSnooze(const sim::CameraMount& cam) {
     }
 
     const auto& sum = pipe.summary();
-    const bool ok = (sum.hand_steps == 1 && sum.hand_clears == 1);
+    const bool ok = (sum.hand_steps == 2 && sum.hand_clears == 1);
 
     CaseResult res;
     res.scenario = "hand_cover_snooze";
     res.camera = cam.name;
     res.passed = ok;
     res.outcome = ok ? "PASS" : "FAIL";
-    res.note = ok ? "3.75s hold -> Step (+15m); double-tap -> Clear"
+    res.note = ok ? "2s+2s hold -> 2 Steps (15m->30m); double-tap -> Clear"
                   : "HandCover failed Step or Clear detection";
     res.peak_c = sum.max_apparent_temp_c;
     res.alarm_rel_s = -1.0;

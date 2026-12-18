@@ -58,13 +58,26 @@ static void testHandCoverGesture() {
     for (int i = 0; i < 40; ++i) {
         assert(hc.update(f, 10.0 + i * 0.25) == sd::HandEvent::None);
     }
-    // Hold hand (~34 C uniform) over sensor for 3.25 s -> Step event.
-    fillFrame(f, 34.0f);
-    bool got_step = false;
-    for (int i = 0; i < 16; ++i) {
-        if (hc.update(f, 20.0 + i * 0.25) == sd::HandEvent::Step) got_step = true;
+    // Realistic hand 2-3 in in front of 110x75 deg lens: central palm (~33.5 C)
+    // while outer corners see 22 C room wall and a 180 C active burner edge.
+    fillFrame(f, 22.0f);
+    for (int r = 0; r < 5; ++r)
+        for (int c = 0; c < 6; ++c) f[r * sd::kCols + c] = 180.0f;
+    for (int r = 2; r <= 21; ++r)
+        for (int c = 5; c <= 26; ++c) f[r * sd::kCols + c] = 33.5f;
+
+    // 2.0 s -> Step 1 (15 min / 1 beep); 4.0 s -> Step 2 (30 min / 2 beeps).
+    int steps = 0;
+    int step1_i = -1, step2_i = -1;
+    for (int i = 0; i <= 17; ++i) {
+        if (hc.update(f, 20.0 + i * 0.25) == sd::HandEvent::Step) {
+            ++steps;
+            if (steps == 1) step1_i = i;
+            if (steps == 2) step2_i = i;
+        }
     }
-    assert(got_step && hc.holdSteps() >= 1);
+    assert(steps == 2 && hc.holdSteps() == 2);
+    assert(step1_i == 8 && step2_i == 16);  // 8 * 0.25s = 2.0s, 16 * 0.25s = 4.0s
     std::printf("PASS HandCover snooze gesture\n");
 }
 

@@ -167,6 +167,8 @@ struct HandOccluder {
     bool active = false;
     double temp_c = 34.5;
     double spread_c = 0.6;
+    double rx = 0.45;  // horizontal semi-axis in [-0.5, 0.5] FOV (~71% FOV palm 2-3 in away)
+    double ry = 0.52;  // vertical semi-axis in [-0.5, 0.5] FOV
 };
 
 struct KitchenScene {

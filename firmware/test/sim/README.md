@@ -47,7 +47,7 @@ Right-handed kitchen coordinates in meters:
 6. `tall_pot_occlusion` — 28 cm warm stockpot on FL vs. 195 °C skillet on FR; verifies clear line-of-sight on overhead/backsplash/corner/high/rolled/narrow mounts and confirms physical 3D occlusion attenuation on `side_wall_left`.
 7. `stainless_steel_emissivity` — Open boiling polished stainless steel pot ($\varepsilon_{\text{wall}} = 0.25$, $\varepsilon_{\text{water}} = 0.96$); verifies steep mounts see into the boiling top (>65 °C) and low-threshold mode (38 °C) catches shallow side angles.
 8. `oven_vent_mask_flareup` — Auto-projected 2D mask over a 140 °C rear oven vent stays quiet for 360 s, then a 285 °C flare-up engages `MaskGuard` override and alarms on deadline.
-9. `hand_cover_snooze` — 3.75 s hand-over-lens hold (`HandEvent::Step`) followed by double-tap (`HandEvent::Clear`) across all mounts.
+9. `hand_cover_snooze` — 4.25 s hand-in-front-of-lens hold (`2 × HandEvent::Step` at 2 s & 4 s) followed by double-tap (`HandEvent::Clear`) across all mounts.
 10. `sensor_faults` — 4 factory flagged dead pixels (including one directly on the hot skillet) + 8% per-frame single-pixel glitches; verifies `FlaggedPixels` + `sanitizeFrame` keep alarm timing exact.
 11. `induction_cool_glass` — Induction stovetop with cool ceramic glass (`~33 °C`) and brushed-steel kettle (`48 °C`) at `hot = 29 °C`; verifies ON alarms at 300 s and OFF cooling stays quiet across all mounts.
 12. `gas_flickering_flame` — Gas stovetop with 440 °C flickering (`±28 °C`) annular flame ring around a raised saucepan + hot cast-iron grate + backsplash plume; verifies 0 false motion resets and exact 300 s alarm.

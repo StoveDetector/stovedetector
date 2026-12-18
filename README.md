@@ -122,7 +122,7 @@ flowchart LR
   Sensor["MLX90640 32x24 IR (4 Hz)"] --> Sanitize["sanitizeFrame (spike & bad-px fix)"]
   Sanitize --> Mask["MaskGuard (200 C scorching override)"]
   Sanitize --> Notch["2-tap Nyquist Notch [0.5, 0.5]"]
-  Sanitize --> Hand["HandCover (3 s hold snooze / 2x tap clear)"]
+  Sanitize --> Hand["HandCover (2 s hold snooze / 2x tap clear)"]
   Mask --> Obs["ThermalObserver (EW-RLS in ln(T - T_room))"]
   Notch --> Motion["ThermalMotionDetector (30-42 C body centroid)"]
   Motion -- "human present" --> Obs
