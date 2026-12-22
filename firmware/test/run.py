@@ -389,6 +389,74 @@ def main():
             assert alarm is None, f"Monte Carlo false alarm at seed={seed} step={alarm}"
         print("PASS 50/50 Monte Carlo noise seeds at tau=8000s (0 false alarms)")
 
+        # 12b. Real saved shiny-kettle recordings (Dec-21 heating onset + Dec-22 quick boil -> pour ->
+        # empty cooldown on same hot burner at hot=41C, where apparent drop is 1.12C over 209s).
+        def load_kettle_csv(name: str):
+            pts = []
+            mots = []
+            room_c = 22.8
+            with (rec_dir / name).open() as f:
+                for row in csv.DictReader(f):
+                    ts = float(row["t_s"])
+                    pts.append((ts, float(row["max_temp_c"])))
+                    room_c = float(row["room_c"])
+                    if int(row["motion"]):
+                        mots.append(ts)
+            return pts, mots, room_c
+
+        onset_pts, _, onset_room = load_kettle_csv("shiny_kettle_heating_onset.csv")
+        cmds_konset = [f"init {onset_pts[0][1]:.6f} 1000.000000 {onset_room:.6f}"]
+        end_onset = int(round(onset_pts[-1][0] * 4))
+        for k in range(1, end_onset + 1):
+            dt = k * 0.25
+            tc = onset_pts[-1][1]
+            for i in range(1, len(onset_pts)):
+                if dt <= onset_pts[i][0]:
+                    u = (dt - onset_pts[i - 1][0]) / max(1e-6, onset_pts[i][0] - onset_pts[i - 1][0])
+                    tc = onset_pts[i - 1][1] + u * (onset_pts[i][1] - onset_pts[i - 1][1])
+                    break
+            cmds_konset.append(f"upd {tc:.6f} {1000.0 + dt:.6f} {onset_room:.6f}")
+        cmds_konset.append(f"telem {1000.0 + end_onset * 0.25:.6f}")
+        alarm_ko, flips_ko, telem_ko = run_cpp(exe, cmds_konset, hot=41.0, dur=300.0)
+        assert alarm_ko is None and telem_ko[0]["phase"] == "watching" and flips_ko == 0, (alarm_ko, flips_ko, telem_ko)
+
+        kettle_pts, kettle_mots, kettle_room = load_kettle_csv("shiny_kettle_empty_cooldown.csv")
+
+        def interp_kettle(dt: float) -> float:
+            for i in range(1, len(kettle_pts)):
+                if dt <= kettle_pts[i][0]:
+                    u = (dt - kettle_pts[i - 1][0]) / max(1e-6, kettle_pts[i][0] - kettle_pts[i - 1][0])
+                    return kettle_pts[i - 1][1] + u * (kettle_pts[i][1] - kettle_pts[i - 1][1])
+            return kettle_pts[-1][1]
+
+        cmds_kettle = [f"init {kettle_pts[0][1]:.6f} 1000.000000 {kettle_room:.6f}"]
+        mot_idx = 0
+        end_kettle = int(round(kettle_pts[-1][0] * 4))
+        for k in range(1, end_kettle + 1):
+            dt = k * 0.25
+            cmds_kettle.append(f"upd {interp_kettle(dt):.6f} {1000.0 + dt:.6f} {kettle_room:.6f}")
+            while mot_idx < len(kettle_mots) and dt >= kettle_mots[mot_idx]:
+                cmds_kettle.append(f"reset {1000.0 + dt:.6f}")
+                mot_idx += 1
+            if k == 447 * 4:
+                cmds_kettle.append(f"telem {1000.0 + dt:.6f}")
+        alarm_k, flips_k, telem_k = run_cpp(exe, cmds_kettle, hot=41.0, dur=300.0)
+        assert alarm_k is None and telem_k[0]["phase"] == "cooling" and flips_k <= 2, (alarm_k, flips_k, telem_k)
+
+        # Paired control: shiny kettle left ON boiling at ~58.9 C plateau MUST alarm on deadline
+        cmds_kettle_on = [f"init {kettle_pts[0][1]:.6f} 1000.000000 {kettle_room:.6f}"]
+        mot_idx = 0
+        for k in range(1, 520 * 4 + 1):
+            dt = k * 0.25
+            tc = interp_kettle(dt) if dt <= 238.0 else 58.85 + 0.15 * math.sin(2 * math.pi * dt / 25.0)
+            cmds_kettle_on.append(f"upd {tc:.6f} {1000.0 + dt:.6f} {kettle_room:.6f}")
+            while mot_idx < len(kettle_mots) and dt >= kettle_mots[mot_idx]:
+                cmds_kettle_on.append(f"reset {1000.0 + dt:.6f}")
+                mot_idx += 1
+        alarm_kon, _, _ = run_cpp(exe, cmds_kettle_on, hot=41.0, dur=300.0)
+        assert alarm_kon is not None and 446.0 <= alarm_kon * 0.25 <= 450.0, alarm_kon
+        print("PASS saved shiny-kettle CSVs (heating onset + empty-on-burner cooldown 0 false alarms + plateau control)")
+
         # 13. 3D multi-angle thermal stove & MLX90640 camera simulation suite
         if sim_exe is not None:
             sys.stdout.flush()

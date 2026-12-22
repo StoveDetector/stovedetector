@@ -30,7 +30,7 @@ stateDiagram-v2
   Idle --> Watching: "T >= hot_threshold"
   Watching --> Idle: "T < hot_threshold for hot_off_delay (10 s)"
   Watching --> Watching: "human motion (reset countdown)"
-  Watching --> Cooling: "elapsed >= duration & passive cooling (rate <= -1/12000 & drop >= 1.5 C & !active_heat)"
+  Watching --> Cooling: "elapsed >= duration & passive cooling (rate <= -1/12000 & drop >= eff_cool_drop & !active_heat)"
   Watching --> Alarm: "elapsed >= duration & (not cooling or active_heat)"
   Cooling --> Idle: "T < hot_threshold for 10 s"
   Cooling --> Watching: "human motion (reset countdown)"
@@ -51,7 +51,7 @@ stateDiagram-v2
    - Directly estimates `rate_per_s = dy/dt` and `tau_est_s = -1 / rate_per_s`.
 3. **Active-heat oscillation guard & single safety clock:**
    - Two filtered upward excursions `>= 1.5 °C` separated by a `>= 1.5 °C` fall within `180 s` flag `active_heat = true`, releasing any cooling hold immediately (catches coil cycling and periodic reheating while ignoring a single `3 °C / 15 s` negative dip).
-   - One countdown clock (`timer_start`), reset only by human motion or going cold. Cooling gates expiry (`rate_per_s <= -1/12000`, release `>= -1/16000`, drop `>= 1.5 °C`) and never resets `elapsed`.
+   - One countdown clock (`timer_start`), reset only by human motion or going cold. Cooling gates expiry (`rate_per_s <= -1/12000`, release `>= -1/16000`, excess-scaled drop `clamp(0.025 * (peak_c - T_room), 0.85 °C, 1.50 °C)` plus 30 s post-peak EW-RLS turnaround re-anchor after `>= 6 °C` heating ramps) and never resets `elapsed`.
 
 ## Debuggable Telemetry
 

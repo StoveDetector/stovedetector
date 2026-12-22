@@ -37,7 +37,9 @@ struct ObserverConfig {
     double smooth_tc_s = 6.0;          // s: front-end EMA time constant
     double max_cool_tau_s = 12000.0;   // s: engage cooling hold when r <= -1/max_cool_tau_s
     double release_cool_tau_s = 16000.0;  // s: release cooling hold when r >= -1/release_cool_tau_s
-    double min_cool_drop_c = 1.5;      // degC: drop below smoothed peak required to engage cooling
+    double min_cool_drop_c = 1.5;          // degC: ceiling on drop below smoothed peak required to engage cooling
+    double min_cool_drop_floor_c = 0.85;   // degC: floor on excess-scaled cooling drop for low-dT / shiny cookware
+    double cool_drop_excess_frac = 0.025;  // fraction of (peak_c - room_temp_c) required to engage cooling
     double reheat_release_c = 5.0;     // degC: monotonic rise above cooling trough immediately releases hold (clears 3C steam dips)
     double osc_margin_c = 1.5;         // degC: excursion margin for repeated active-heating detection
     double osc_horizon_s = 180.0;      // s: memory horizon for repeated upward heating excursions
@@ -107,6 +109,8 @@ public:
     double slew_c = 0.0;
     double smooth_c = 0.0;
     double peak_c = 0.0;
+    double peak_time = 0.0;
+    double climb_base_c = 0.0;
     double cool_trough_c = 0.0;
     double source_gap_age = -1.0;
     double last_time = 0.0;
@@ -129,6 +133,7 @@ public:
 private:
     double logExcess(double t) const;
     double activeThreshold() const;
+    double effectiveCoolDrop() const;
     void stepPreHotEstimator(double t, double now, bool compact_spot);
     bool computeHot(double now);
     void resetEstimator(double t, double now);

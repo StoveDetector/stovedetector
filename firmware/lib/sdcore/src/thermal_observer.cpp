@@ -41,6 +41,8 @@ void ThermalObserver::resetEstimator(double t, double now) {
     slew_c = t;
     smooth_c = t;
     peak_c = t;
+    peak_time = now;
+    climb_base_c = t;
     cool_trough_c = t;
     source_gap_age = -1.0;
     last_time = now;
@@ -51,6 +53,12 @@ void ThermalObserver::resetEstimator(double t, double now) {
     cycle_up = false;
     cycle_age = std::numeric_limits<double>::infinity();
     active_heat = false;
+}
+
+double ThermalObserver::effectiveCoolDrop() const {
+    if (cfg.cool_drop_excess_frac <= 0.0) return cfg.min_cool_drop_c;
+    const double scaled = cfg.cool_drop_excess_frac * std::max(0.0, peak_c - room_temp_c);
+    return std::min(cfg.min_cool_drop_c, std::max(cfg.min_cool_drop_floor_c, scaled));
 }
 
 double ThermalObserver::activeThreshold() const {
@@ -197,6 +205,8 @@ void ThermalObserver::restoreElapsed(double elapsed, double now, const ObserverC
         smooth_c = carry->smooth_c;
         slew_c = carry->slew_c;
         peak_c = carry->peak_c;
+        peak_time = now;
+        climb_base_c = carry->smooth_c;
         cool_trough_c = carry->smooth_c;
         has_smooth = true;
         cycle_extreme = carry->cycle_extreme;
@@ -273,6 +283,8 @@ void ThermalObserver::update(double t, double now, double room, bool compact_spo
             cooling = false;
             onset_anchor_c = smooth_c;
             peak_c = smooth_c;
+            peak_time = now;
+            climb_base_c = idle_trough_c;
             cool_trough_c = smooth_c;
             cycle_extreme = smooth_c;
             cycle_up = false;
@@ -323,6 +335,8 @@ void ThermalObserver::update(double t, double now, double room, bool compact_spo
         slew_c = t;
         smooth_c = t;
         peak_c = t;
+        peak_time = now;
+        climb_base_c = t;
         cool_trough_c = t;
     } else if (dt > 0.0) {
         const double step_lim = cfg.slew_limit_c_s * dt;
@@ -344,7 +358,11 @@ void ThermalObserver::update(double t, double now, double room, bool compact_spo
     }
 
     const double smooth = smooth_c;
-    if (smooth > peak_c) peak_c = smooth;
+    if (smooth > peak_c) {
+        peak_c = smooth;
+        peak_time = now;
+    }
+    if (!cooling && smooth < climb_base_c) climb_base_c = smooth;
     if (onset_latched) {
         if (smooth >= cfg.hot_threshold) {
             // Graduated from early pre-65C heating onset into the primary hot_threshold band:
@@ -405,6 +423,8 @@ void ThermalObserver::update(double t, double now, double room, bool compact_spo
         active_heat = true;
         cooling = false;
         peak_c = smooth;
+        peak_time = now;
+        climb_base_c = smooth;
         s0 = s1 = s2 = sy = ssy = 0.0;
         rate_per_s = 0.0;
     } else if (active_heat &&
@@ -419,9 +439,25 @@ void ThermalObserver::update(double t, double now, double room, bool compact_spo
         return;
     }
 
+    const double eff_cool_drop = effectiveCoolDrop();
+    // One-shot peak-turnaround re-anchor: once smooth has stayed below peak_c for
+    // 5 * smooth_tc_s (30 s; plus 21.6 s EW-RLS warmup = 51.6 s > 45 s, clearing the
+    // full off-stroke of 48..90 s electric-coil cycles) after a genuine heating ramp
+    // (>= min_heat_rise_c), drop residual pre-peak heating momentum if rate_per_s > 0.
+    if (!cooling && !active_heat && !onset_latched &&
+        (now - peak_time) >= (5.0 * cfg.smooth_tc_s) &&
+        (peak_c - climb_base_c) >= cfg.min_heat_rise_c &&
+        (peak_c - smooth) >= (0.2 * eff_cool_drop) &&
+        rate_per_s > 0.0) {
+        s0 = s1 = s2 = sy = ssy = 0.0;
+        rate_per_s = 0.0;
+        y_hat = logExcess(smooth);
+        climb_base_c = smooth;
+    }
+
     const double engage_rate = -1.0 / cfg.max_cool_tau_s;
     const double release_rate = -1.0 / cfg.release_cool_tau_s;
-    const bool dropped_enough = (peak_c - smooth) >= cfg.min_cool_drop_c;
+    const bool dropped_enough = (peak_c - smooth) >= eff_cool_drop;
 
     if (active_heat) {
         cooling = false;
@@ -433,9 +469,11 @@ void ThermalObserver::update(double t, double now, double room, bool compact_spo
     } else {
         if (smooth < cool_trough_c) cool_trough_c = smooth;
         const bool reheated = cfg.reheat_release_c > 0.0 && (smooth - cool_trough_c) >= cfg.reheat_release_c;
-        if (reheated || rate_per_s >= release_rate || (peak_c - smooth) < (cfg.min_cool_drop_c * 0.5)) {
+        if (reheated || rate_per_s >= release_rate || (peak_c - smooth) < (eff_cool_drop * 0.5)) {
             cooling = false;
             peak_c = smooth;
+            peak_time = now;
+            climb_base_c = smooth;
             if (reheated) {
                 s0 = s1 = s2 = sy = ssy = 0.0;
                 rate_per_s = 0.0;

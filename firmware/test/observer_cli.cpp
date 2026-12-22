@@ -25,9 +25,9 @@ int main() {
             cfg.duration = b;
             obs = sd::ThermalObserver(cfg);
         } else if (std::strcmp(cmd, "init") == 0 && n >= 3) {
-            obs.initState(a, b);
+            obs.initState(a, b, n >= 4 ? c : -1e9);
         } else if (std::strcmp(cmd, "upd") == 0 && n >= 3) {
-            obs.update(a, b);
+            obs.update(a, b, n >= 4 ? c : -1e9);
             std::printf("%s %.12g %.12g %.12g %.12g %d\n",
                         sd::phaseName(obs.phase()), obs.timerRemaining(b), obs.smooth_c, obs.rate_per_s, obs.s0,
                         obs.active_heat ? 1 : 0);
