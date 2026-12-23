@@ -44,6 +44,10 @@ void ThermalObserver::resetEstimator(double t, double now) {
     peak_time = now;
     climb_base_c = t;
     cool_trough_c = t;
+    eq_peak_c = t;
+    eq_peak_time = now;
+    eq_stall_age = 0.0;
+    eq_reanchored = false;
     source_gap_age = -1.0;
     last_time = now;
     s0 = s1 = s2 = sy = ssy = 0.0;
@@ -208,6 +212,10 @@ void ThermalObserver::restoreElapsed(double elapsed, double now, const ObserverC
         peak_time = now;
         climb_base_c = carry->smooth_c;
         cool_trough_c = carry->smooth_c;
+        eq_peak_c = carry->smooth_c;
+        eq_peak_time = now;
+        eq_stall_age = 0.0;
+        eq_reanchored = false;
         has_smooth = true;
         cycle_extreme = carry->cycle_extreme;
         cycle_age = carry->cycle_age;
@@ -286,6 +294,10 @@ void ThermalObserver::update(double t, double now, double room, bool compact_spo
             peak_time = now;
             climb_base_c = idle_trough_c;
             cool_trough_c = smooth_c;
+            eq_peak_c = smooth_c;
+            eq_peak_time = now;
+            eq_stall_age = 0.0;
+            eq_reanchored = false;
             cycle_extreme = smooth_c;
             cycle_up = false;
             cycle_age = std::numeric_limits<double>::infinity();
@@ -338,6 +350,10 @@ void ThermalObserver::update(double t, double now, double room, bool compact_spo
         peak_time = now;
         climb_base_c = t;
         cool_trough_c = t;
+        eq_peak_c = t;
+        eq_peak_time = now;
+        eq_stall_age = 0.0;
+        eq_reanchored = false;
     } else if (dt > 0.0) {
         const double step_lim = cfg.slew_limit_c_s * dt;
         slew_c = std::min(std::max(t, slew_c - step_lim), slew_c + step_lim);
@@ -442,11 +458,13 @@ void ThermalObserver::update(double t, double now, double room, bool compact_spo
     const double eff_cool_drop = effectiveCoolDrop();
     // One-shot peak-turnaround re-anchor: once smooth has stayed below peak_c for
     // 5 * smooth_tc_s (30 s; plus 21.6 s EW-RLS warmup = 51.6 s > 45 s, clearing the
-    // full off-stroke of 48..90 s electric-coil cycles) after a genuine heating ramp
-    // (>= min_heat_rise_c), drop residual pre-peak heating momentum if rate_per_s > 0.
+    // full off-stroke of 48..90 s electric-coil cycles) after a genuine climb
+    // (>= max(2.0 C, osc_margin_c), covering both heating ramps and post-rebase lid
+    // equilibration), drop residual pre-peak positive momentum if rate_per_s > 0.
+    const double turnaround_min_climb = std::max(2.0, cfg.osc_margin_c);
     if (!cooling && !active_heat && !onset_latched &&
         (now - peak_time) >= (5.0 * cfg.smooth_tc_s) &&
-        (peak_c - climb_base_c) >= cfg.min_heat_rise_c &&
+        (peak_c - climb_base_c) >= turnaround_min_climb &&
         (peak_c - smooth) >= (0.2 * eff_cool_drop) &&
         rate_per_s > 0.0) {
         s0 = s1 = s2 = sy = ssy = 0.0;
@@ -461,16 +479,60 @@ void ThermalObserver::update(double t, double now, double room, bool compact_spo
 
     if (active_heat) {
         cooling = false;
+        eq_stall_age = 0.0;
+        eq_reanchored = false;
     } else if (!cooling) {
         if (dropped_enough && rate_per_s <= engage_rate) {
             cooling = true;
             cool_trough_c = smooth;
+            eq_peak_c = smooth;
+            eq_peak_time = now;
+            eq_stall_age = 0.0;
+            eq_reanchored = false;
         }
     } else {
-        if (smooth < cool_trough_c) cool_trough_c = smooth;
+        if (smooth < cool_trough_c) {
+            cool_trough_c = smooth;
+            eq_peak_c = smooth;
+            eq_peak_time = now;
+            eq_reanchored = false;
+        } else if (smooth > eq_peak_c) {
+            eq_peak_c = smooth;
+            eq_peak_time = now;
+        }
         const bool reheated = cfg.reheat_release_c > 0.0 && (smooth - cool_trough_c) >= cfg.reheat_release_c;
-        if (reheated || rate_per_s >= release_rate || (peak_c - smooth) < (eff_cool_drop * 0.5)) {
+        // Post-equilibration crest rollover: when a cooler lid placed onto hotter
+        // turned-off food warms slightly (< reheat_release_c) to equilibrate and then
+        // turns downward for 5 * smooth_tc_s (30 s), re-anchor EW-RLS once so the
+        // post-equilibration cooling slope converges within the hold window.
+        if (!reheated && !eq_reanchored &&
+            (eq_peak_c - cool_trough_c) >= 1.0 &&
+            (now - eq_peak_time) >= (5.0 * cfg.smooth_tc_s) &&
+            (eq_peak_c - smooth) >= (0.2 * eff_cool_drop) &&
+            rate_per_s > release_rate) {
+            s0 = s1 = s2 = sy = ssy = 0.0;
+            rate_per_s = 0.0;
+            y_hat = logExcess(smooth);
+            eq_reanchored = true;
+        }
+        // Bounded passive cover-equilibration hold: only when smooth is still at least
+        // reheat_release_c (5 C) below peak_c and experienced a real [1.0 C, 5 C)
+        // post-trough bounce (above sensor noise on monotonic turned-down plateaus).
+        const bool cover_eq_candidate = !reheated && !active_heat &&
+                                        cfg.cover_eq_hold_s > 0.0 &&
+                                        (peak_c - smooth) >= cfg.reheat_release_c &&
+                                        (eq_peak_c - cool_trough_c) >= 1.0;
+        if (rate_per_s <= engage_rate) {
+            eq_stall_age = 0.0;
+        } else if (rate_per_s >= release_rate && cover_eq_candidate) {
+            eq_stall_age += dt;
+        }
+        const bool stall_released = (rate_per_s >= release_rate) &&
+                                    (!cover_eq_candidate || eq_stall_age >= cfg.cover_eq_hold_s);
+        if (reheated || stall_released || (peak_c - smooth) < (eff_cool_drop * 0.5)) {
             cooling = false;
+            eq_stall_age = 0.0;
+            eq_reanchored = false;
             peak_c = smooth;
             peak_time = now;
             climb_base_c = smooth;

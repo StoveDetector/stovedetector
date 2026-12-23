@@ -41,6 +41,7 @@ struct ObserverConfig {
     double min_cool_drop_floor_c = 0.85;   // degC: floor on excess-scaled cooling drop for low-dT / shiny cookware
     double cool_drop_excess_frac = 0.025;  // fraction of (peak_c - room_temp_c) required to engage cooling
     double reheat_release_c = 5.0;     // degC: monotonic rise above cooling trough immediately releases hold (clears 3C steam dips)
+    double cover_eq_hold_s = 240.0;    // s: max cooling hold across a bounded (<reheat_release_c) post-drop lid/cover equilibration
     double osc_margin_c = 1.5;         // degC: excursion margin for repeated active-heating detection
     double osc_horizon_s = 180.0;      // s: memory horizon for repeated upward heating excursions
     double min_obs_weight = 0.25;      // dimensionless EW-RLS warmup weight
@@ -112,6 +113,10 @@ public:
     double peak_time = 0.0;
     double climb_base_c = 0.0;
     double cool_trough_c = 0.0;
+    double eq_peak_c = 0.0;
+    double eq_peak_time = 0.0;
+    double eq_stall_age = 0.0;
+    bool eq_reanchored = false;
     double source_gap_age = -1.0;
     double last_time = 0.0;
 

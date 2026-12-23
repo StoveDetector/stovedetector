@@ -457,6 +457,45 @@ def main():
         assert alarm_kon is not None and 446.0 <= alarm_kon * 0.25 <= 450.0, alarm_kon
         print("PASS saved shiny-kettle CSVs (heating onset + empty-on-burner cooldown 0 false alarms + plateau control)")
 
+        # 12c. Saved lidded-oatmeal scoop & cool-lid replacement CSV (Dec-23 Unit 99: 70.4C open oatmeal ->
+        # 52.8C cool lid placed back on -> +1.65C passive thermal equilibration to 54.49C -> tau~4900s cooldown).
+        oat_pts, oat_mots, oat_room = load_kettle_csv("lidded_oatmeal_scoop_cooldown.csv")
+
+        def interp_oat(dt: float) -> float:
+            for i in range(1, len(oat_pts)):
+                if dt <= oat_pts[i][0]:
+                    u = (dt - oat_pts[i - 1][0]) / max(1e-6, oat_pts[i][0] - oat_pts[i - 1][0])
+                    return oat_pts[i - 1][1] + u * (oat_pts[i][1] - oat_pts[i - 1][1])
+            return oat_pts[-1][1]
+
+        cmds_oat = [f"init {oat_pts[0][1]:.6f} 1000.000000 {oat_room:.6f}"]
+        mot_idx = 0
+        end_oat = int(round(oat_pts[-1][0] * 4))
+        for k in range(1, end_oat + 1):
+            dt = k * 0.25
+            cmds_oat.append(f"upd {interp_oat(dt):.6f} {1000.0 + dt:.6f} {oat_room:.6f}")
+            while mot_idx < len(oat_mots) and dt >= oat_mots[mot_idx]:
+                cmds_oat.append(f"reset {1000.0 + dt:.6f}")
+                mot_idx += 1
+            if k == 681 * 4:
+                cmds_oat.append(f"telem {1000.0 + dt:.6f}")
+        alarm_oat, flips_oat, telem_oat = run_cpp(exe, cmds_oat, hot=41.0, dur=300.0)
+        assert alarm_oat is None and telem_oat[0]["phase"] == "cooling" and flips_oat <= 3, (alarm_oat, flips_oat, telem_oat)
+
+        # Paired control: if the burner under the lidded oatmeal pan was left ON LOW holding 54.49 C, it MUST alarm
+        cmds_oat_low = [f"init {oat_pts[0][1]:.6f} 1000.000000 {oat_room:.6f}"]
+        mot_idx = 0
+        for k in range(1, 960 * 4 + 1):
+            dt = k * 0.25
+            tc = interp_oat(dt) if dt <= 644.0 else 54.49
+            cmds_oat_low.append(f"upd {tc:.6f} {1000.0 + dt:.6f} {oat_room:.6f}")
+            while mot_idx < len(oat_mots) and dt >= oat_mots[mot_idx]:
+                cmds_oat_low.append(f"reset {1000.0 + dt:.6f}")
+                mot_idx += 1
+        alarm_olow, _, _ = run_cpp(exe, cmds_oat_low, hot=41.0, dur=300.0)
+        assert alarm_olow is not None and alarm_olow * 0.25 <= 381.0 + 630.0, alarm_olow
+        print("PASS saved lidded-oatmeal CSV (lid-equilibration cooldown 0 false alarms + low-burner plateau control)")
+
         # 13. 3D multi-angle thermal stove & MLX90640 camera simulation suite
         if sim_exe is not None:
             sys.stdout.flush()
