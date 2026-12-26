@@ -42,6 +42,7 @@ struct ObserverConfig {
     double cool_drop_excess_frac = 0.025;  // fraction of (peak_c - room_temp_c) required to engage cooling
     double reheat_release_c = 5.0;     // degC: monotonic rise above cooling trough immediately releases hold (clears 3C steam dips)
     double cover_eq_hold_s = 240.0;    // s: max cooling hold across a bounded (<reheat_release_c) post-drop lid/cover equilibration
+    double reloc_max_rise_c = 15.0;    // degC: max post-spawn lid/wall equilibration climb for a pot moved off a cooling burner
     double osc_margin_c = 1.5;         // degC: excursion margin for repeated active-heating detection
     double osc_horizon_s = 180.0;      // s: memory horizon for repeated upward heating excursions
     double min_obs_weight = 0.25;      // dimensionless EW-RLS warmup weight
@@ -88,6 +89,10 @@ public:
     void resetTimer(double now);
     void restoreElapsed(double elapsed, double now, const ObserverCarryState* carry = nullptr);
     ObserverCarryState carryState() const;
+    void beginRelocEquilibration(double spawn_c, double donor_peak_c, double now, bool donor_cooling);
+    void confirmRelocDonor();
+    void cancelRelocEquilibration();
+    bool isRelocEquilibrating(double now) const;
 
     bool isRunning() const { return timer_start > 0.0; }
     // Seconds the countdown has run, including time carried over a reset.
@@ -117,6 +122,11 @@ public:
     double eq_peak_time = 0.0;
     double eq_stall_age = 0.0;
     bool eq_reanchored = false;
+    bool reloc_eq_active = false;
+    bool reloc_donor_confirmed = false;
+    double reloc_spawn_c = 0.0;
+    double reloc_donor_peak_c = 0.0;
+    double reloc_spawn_time = 0.0;
     double source_gap_age = -1.0;
     double last_time = 0.0;
 

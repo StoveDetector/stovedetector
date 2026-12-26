@@ -491,12 +491,34 @@ void HotSpotTracker::update(const float* frame, const bool* mask, bool single_on
     matchStage(false, 10, false);
 
     // Spawn free track slots for any newly hot unmatched peak.
+    double pending_donor_peak[kMaxHotSpots] = {};
+    bool pending_donor_cooling[kMaxHotSpots] = {};
+    bool existing_hazard = false;
+    for (int m = 0; m < kMaxHotSpots; ++m) {
+        if (active_[m] && init_[m] && (obs_[m].isExpired() || obs_[m].active_heat)) {
+            existing_hazard = true;
+        }
+    }
     for (int p = 0; p < np; ++p) {
         if (pk_used[p]) continue;
         for (int k = 0; k < kMaxHotSpots; ++k) {
             if (!active_[k]) {
                 const double hot_c = obs_[k].cfg.hot_threshold;
                 if (peaks[p].temp >= hot_c) {
+                    if (!existing_hazard) {
+                        for (int m = 0; m < kMaxHotSpots; ++m) {
+                            if (!active_[m] || !init_[m]) continue;
+                            const bool m_dropping = obs_[m].cooling ||
+                                                    (obs_[m].peak_c - obs_[m].smooth_c) >= 3.0 ||
+                                                    (obs_[m].peak_c - obs_[m].temp) >= 5.0;
+                            if (m_dropping && obs_[m].peak_c >= static_cast<double>(peaks[p].temp) + 15.0) {
+                                if (obs_[m].peak_c > pending_donor_peak[k]) {
+                                    pending_donor_peak[k] = obs_[m].peak_c;
+                                }
+                                if (obs_[m].cooling) pending_donor_cooling[k] = true;
+                            }
+                        }
+                    }
                     match_pk[k] = p;
                     pk_owner[p] = k;
                     pk_used[p] = true;
@@ -573,6 +595,9 @@ void HotSpotTracker::update(const float* frame, const bool* mask, bool single_on
             obs_[k].initState(val, now, ambient_c);
             if (input_changed) obs_[k].rebase(val, now);
             obs_[k].update(val, now, ambient_c);
+            if (pending_donor_peak[k] > 0.0 && !input_changed) {
+                obs_[k].beginRelocEquilibration(val, pending_donor_peak[k], now, pending_donor_cooling[k]);
+            }
             init_[k] = true;
         } else {
             if (input_changed) obs_[k].rebase(val, now);
@@ -586,6 +611,21 @@ void HotSpotTracker::update(const float* frame, const bool* mask, bool single_on
             spawn_time_[k] = 0.0;
         } else {
             any_active = true;
+        }
+    }
+
+    if (any_active) {
+        bool any_track_cooling = false;
+        bool any_track_hazard = false;
+        for (int k = 0; k < kMaxHotSpots; ++k) {
+            if (!active_[k]) continue;
+            if (obs_[k].cooling) any_track_cooling = true;
+            if (obs_[k].isExpired() || obs_[k].active_heat) any_track_hazard = true;
+        }
+        for (int k = 0; k < kMaxHotSpots; ++k) {
+            if (!active_[k] || !obs_[k].reloc_eq_active) continue;
+            if (any_track_hazard) obs_[k].cancelRelocEquilibration();
+            else if (any_track_cooling) obs_[k].confirmRelocDonor();
         }
     }
 
@@ -653,6 +693,7 @@ HotSpotSummary HotSpotTracker::summarize(double now, float ambient_c) const {
     double win_cool_eta = -1.0;
     double win_cool_temp = -1e9;
 
+    bool all_tracks_protected = (active_count > 0) && !out.any_expired;
     for (int k = 0; k < kMaxHotSpots; ++k) {
         if (!active_[k]) continue;
         const ObserverTelemetry tel = obs_[k].telemetry(now);
@@ -660,6 +701,7 @@ HotSpotSummary HotSpotTracker::summarize(double now, float ambient_c) const {
         // Anti-flicker debounce: while another burner is visibly cooling,
         // wait out the EW-RLS warmup window (-window_s * ln(1 - min_obs_weight) + 2 * smooth_tc_s)
         // before a newly spawned non-climbing secondary spot overrides Cooling -> Watching,
+        // hold across bounded passive lid/wall equilibration of a pot moved off a cooling burner,
         // and never let a sub-threshold dying track override Cooling (zero delay to Alarm).
         const double track_age_s = (spawn_time_[k] > 0.0 && now >= spawn_time_[k])
                                        ? (now - spawn_time_[k])
@@ -667,8 +709,14 @@ HotSpotSummary HotSpotTracker::summarize(double now, float ambient_c) const {
         const bool actively_climbing = (cfg_.max_heat_tau_s > 0.0) &&
                                        (obs_[k].s0 >= cfg_.min_obs_weight) &&
                                        (tel.rate_per_s >= (1.0 / cfg_.max_heat_tau_s));
+        const bool reloc_holding = obs_[k].isRelocEquilibrating(now) &&
+                                   obs_[k].reloc_donor_confirmed &&
+                                   !actively_climbing;
+        if (tel.phase != Phase::Cooling && !reloc_holding) {
+            all_tracks_protected = false;
+        }
         if (any_cooling && tel.phase == Phase::Watching && !actively_climbing &&
-            (track_age_s < newborn_debounce_s || obs_[k].temp < obs_[k].cfg.hot_threshold)) {
+            (track_age_s < newborn_debounce_s || reloc_holding || obs_[k].temp < obs_[k].cfg.hot_threshold)) {
             r = 0;
         }
         const double eta = (tel.phase == Phase::Cooling)
@@ -700,11 +748,14 @@ HotSpotSummary HotSpotTracker::summarize(double now, float ambient_c) const {
         }
     }
 
-    // Fail-safe backstop: unless all active segmented pots are stably cooling,
+    // Fail-safe backstop: unless all active segmented pots are stably cooling
+    // (or in bounded post-move lid equilibration from a confirmed cooling donor),
     // allow the unsegmented global observer over primary_temp to compete so a
     // wide flickering gas ring or hopping hotspot can never reset the deadline.
-    if (global_obs_.isExpired()) out.any_expired = true;
-    const bool tracks_all_cooling = (active_count > 0) && (win_tel.phase == Phase::Cooling) && !out.any_expired;
+    if (!all_tracks_protected && global_obs_.isExpired()) out.any_expired = true;
+    const bool tracks_all_cooling = all_tracks_protected &&
+                                    ((win_tel.phase == Phase::Cooling) || !any_cooling) &&
+                                    !out.any_expired;
     if (!tracks_all_cooling) {
         const ObserverTelemetry gtel = global_obs_.telemetry(now);
         const int gr = trackerPhaseRank(gtel.phase);

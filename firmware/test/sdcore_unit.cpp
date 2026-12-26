@@ -662,7 +662,69 @@ static void testHotSpotTracker() {
         }
     }
 
-    std::printf("PASS HotSpotTracker 6/8-burner multi-spot, cool-limiter ETA, seepage halo & spike debounce\n");
+    // 5. Cross-burner relocated lidded pan equilibration vs active second-burner controls:
+    //    (a) Burner A (18,21) heats to 115.5 C & turns off; lidded pot moved to cold (13,12)
+    //        equilibrates 41.2 -> 50.0 C over ~5.5 min then cools (tau ~ 5500 s) -> 0 false alarms.
+    //    (b) Control 1: Second spot actively heats 41 -> 85 C -> MUST alarm right at 300 s.
+    //    (c) Control 2: Second spot holds flat 50.0 C low-burner plateau forever -> MUST alarm <= 545 s.
+    {
+        sd::ObserverConfig rcfg;
+        rcfg.hot_threshold = 41.0;
+        rcfg.duration = 300.0;
+        rcfg.room_temp_c = 24.3;
+
+        for (int mode = 0; mode < 3; ++mode) {
+            sd::HotSpotTracker tr(rcfg);
+            double alarm_rel_s = -1.0;
+            bool saw_pot_cooling = false;
+            for (int k = 0; k <= 1400 * 4; ++k) {
+                const double t = k * 0.25;
+                const double now = 100.0 + t;
+                float ta = 24.3f;
+                if (t < 30.0) ta = 26.5f;
+                else if (t < 320.0) ta = static_cast<float>(49.0 + (115.5 - 49.0) * ((t - 30.0) / 290.0));
+                else ta = static_cast<float>(24.3 + (115.5 - 24.3) * std::exp(-(t - 320.0) / 480.0));
+
+                float tb = 24.3f;
+                if (t >= 415.0) {
+                    const double dt = t - 415.0;
+                    if (mode == 1) {
+                        tb = static_cast<float>(std::min(85.0, 39.5 + 0.16 * dt));
+                    } else {
+                        const double eq = 24.3 + (26.5 - 11.3 * std::exp(-dt / 105.0)) * std::exp(-dt / 5500.0);
+                        tb = static_cast<float>((mode == 2 && dt > 345.0) ? 50.0 : eq);
+                    }
+                }
+                float f[sd::kPixels];
+                fillFrame(f, 24.3f);
+                f[18 * sd::kCols + 21] = ta;
+                f[17 * sd::kCols + 21] = 24.3f + 0.7f * (ta - 24.3f);
+                f[13 * sd::kCols + 12] = tb;
+                f[13 * sd::kCols + 13] = 24.3f + 0.7f * (tb - 24.3f);
+                float pmax = 0.0f;
+                int pr = 0, pc = 0;
+                assert(sd::maskedMax(f, nullptr, &pmax, &pr, &pc));
+                tr.update(f, nullptr, false, false, pmax, pr, pc, 24.3f, now);
+                if (t >= 415.0 && t <= 436.0) tr.resetTimers(now);
+                const auto sum = tr.summarize(now, 24.3f);
+                if (sum.phase == sd::Phase::Alarm && alarm_rel_s < 0.0) {
+                    alarm_rel_s = t - 436.0;
+                }
+                if (mode == 0 && t > 900.0 && sum.phase == sd::Phase::Cooling && sum.winning_index == 1) {
+                    saw_pot_cooling = true;
+                }
+            }
+            if (mode == 0) {
+                assert(alarm_rel_s < 0.0 && saw_pot_cooling);
+            } else if (mode == 1) {
+                assert(alarm_rel_s >= 299.0 && alarm_rel_s <= 305.0);
+            } else {
+                assert(alarm_rel_s >= 500.0 && alarm_rel_s <= 545.0);
+            }
+        }
+    }
+
+    std::printf("PASS HotSpotTracker 6/8-burner multi-spot, cool-limiter ETA, seepage halo, relocated pot & spike debounce\n");
 }
 
 static std::vector<float> loadFrameCube(const std::string& path) {
@@ -827,7 +889,66 @@ static void testRealHardwareFrameCubes(const std::string& frames_dir) {
         assert(last_phase == sd::Phase::Idle);
     }
 
-    std::printf("PASS 6/6 real 24x32 MLX90640 frame-cube regressions (steam rejection, cool hand wave, 2-burner isolation, 2-pot crossover, multi-pot move cooldown)\n");
+    // 6. Real Unit 99 Dec-24 cross-burner relocated lidded pan recording (relocated_lidded_pot_cooldown.csv):
+    //    Burner A (18,21) heats to 115.52 C and turns off; lidded pot moved to cold (13,12) at t=415..436s
+    //    equilibrates 41.2 -> 50.0 C across t=427..760s before cooling passively (50.0 -> 45.96 C).
+    {
+        std::ifstream csv_in(frames_dir + "/../relocated_lidded_pot_cooldown.csv");
+        assert(csv_in.is_open());
+        struct Row { double t, ta, tb, room; int mot; };
+        std::vector<Row> rows;
+        std::string line;
+        std::getline(csv_in, line);  // header
+        while (std::getline(csv_in, line)) {
+            if (line.empty()) continue;
+            Row r{};
+            if (std::sscanf(line.c_str(), "%lf,%lf,%lf,%lf,%d", &r.t, &r.ta, &r.tb, &r.room, &r.mot) == 5) {
+                rows.push_back(r);
+            }
+        }
+        assert(rows.size() >= 35);
+        sd::ObserverConfig cfg;
+        cfg.hot_threshold = 41.0;
+        cfg.duration = 300.0;
+        cfg.room_temp_c = rows.front().room;
+        sd::HotSpotTracker tr(cfg);
+        size_t mot_i = 0;
+        const int end_k = static_cast<int>(rows.back().t * 4.0);
+        for (int k = 0; k <= end_k; ++k) {
+            const double dt = k * 0.25;
+            const double now = 1000.0 + dt;
+            double ta = rows.back().ta, tb = rows.back().tb, rm = rows.back().room;
+            for (size_t i = 1; i < rows.size(); ++i) {
+                if (dt <= rows[i].t) {
+                    const double u = (dt - rows[i - 1].t) / std::max(1e-6, rows[i].t - rows[i - 1].t);
+                    ta = rows[i - 1].ta + u * (rows[i].ta - rows[i - 1].ta);
+                    tb = rows[i - 1].tb + u * (rows[i].tb - rows[i - 1].tb);
+                    rm = rows[i - 1].room + u * (rows[i].room - rows[i - 1].room);
+                    break;
+                }
+            }
+            float f[sd::kPixels];
+            fillFrame(f, static_cast<float>(rm));
+            f[18 * sd::kCols + 21] = static_cast<float>(ta);
+            f[17 * sd::kCols + 21] = static_cast<float>(rm + 0.7 * (ta - rm));
+            f[13 * sd::kCols + 12] = static_cast<float>(tb);
+            f[13 * sd::kCols + 13] = static_cast<float>(rm + 0.7 * (tb - rm));
+            float pmax = 0.0f;
+            int pr = 0, pc = 0;
+            assert(sd::maskedMax(f, nullptr, &pmax, &pr, &pc));
+            tr.update(f, nullptr, false, false, pmax, pr, pc, static_cast<float>(rm), now);
+            while (mot_i < rows.size() && dt >= rows[mot_i].t) {
+                if (rows[mot_i].mot) tr.resetTimers(now);
+                ++mot_i;
+            }
+            const auto sum = tr.summarize(now, static_cast<float>(rm));
+            assert(!sum.any_expired && sum.phase != sd::Phase::Alarm);
+        }
+        const auto fin = tr.summarize(1000.0 + rows.back().t, static_cast<float>(rows.back().room));
+        assert(fin.phase == sd::Phase::Cooling && fin.telemetry.tau_est_s > 2500.0);
+    }
+
+    std::printf("PASS 6/6 real 24x32 MLX90640 frame-cube + relocated-pot regressions\n");
 }
 
 int main(int argc, char** argv) {

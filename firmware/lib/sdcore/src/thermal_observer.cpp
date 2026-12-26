@@ -48,6 +48,11 @@ void ThermalObserver::resetEstimator(double t, double now) {
     eq_peak_time = now;
     eq_stall_age = 0.0;
     eq_reanchored = false;
+    reloc_eq_active = false;
+    reloc_donor_confirmed = false;
+    reloc_spawn_c = t;
+    reloc_donor_peak_c = 0.0;
+    reloc_spawn_time = now;
     source_gap_age = -1.0;
     last_time = now;
     s0 = s1 = s2 = sy = ssy = 0.0;
@@ -216,6 +221,8 @@ void ThermalObserver::restoreElapsed(double elapsed, double now, const ObserverC
         eq_peak_time = now;
         eq_stall_age = 0.0;
         eq_reanchored = false;
+        reloc_eq_active = false;
+        reloc_donor_confirmed = false;
         has_smooth = true;
         cycle_extreme = carry->cycle_extreme;
         cycle_age = carry->cycle_age;
@@ -251,6 +258,33 @@ ObserverCarryState ThermalObserver::carryState() const {
     return c;
 }
 
+void ThermalObserver::beginRelocEquilibration(double spawn_c, double donor_peak_c, double now, bool donor_cooling) {
+    if (cfg.cover_eq_hold_s <= 0.0 || !std::isfinite(spawn_c) || !std::isfinite(donor_peak_c) ||
+        donor_peak_c < spawn_c + 15.0) {
+        return;
+    }
+    reloc_eq_active = true;
+    reloc_donor_confirmed = donor_cooling;
+    reloc_spawn_c = spawn_c;
+    reloc_donor_peak_c = donor_peak_c;
+    reloc_spawn_time = now;
+}
+
+void ThermalObserver::confirmRelocDonor() {
+    if (reloc_eq_active) reloc_donor_confirmed = true;
+}
+
+void ThermalObserver::cancelRelocEquilibration() {
+    reloc_eq_active = false;
+    reloc_donor_confirmed = false;
+}
+
+bool ThermalObserver::isRelocEquilibrating(double now) const {
+    if (!reloc_eq_active || cooling || latched || active_heat) return false;
+    const double max_window = cfg.duration + cfg.cover_eq_hold_s;
+    return (now - reloc_spawn_time) < max_window && elapsed(now) < max_window;
+}
+
 void ThermalObserver::solveRls() {
     const double det = s0 * s2 - s1 * s1;
     if (s0 >= cfg.min_obs_weight && det > 1e-9) {
@@ -264,7 +298,21 @@ void ThermalObserver::solveRls() {
 
 void ThermalObserver::update(double t, double now, double room, bool compact_spot) {
     if (!std::isfinite(t) || !std::isfinite(now)) return;
-    if (std::isfinite(room) && room > -1e8) room_temp_c = room;
+    if (std::isfinite(room) && room > -1e8) {
+        if (timer_start == 0.0 || !has_smooth) {
+            room_temp_c = room;
+        } else {
+            const double dt_r = std::max(0.0, now - last_time);
+            if (dt_r > 0.0) {
+                // Reject fast stove-plume glare shifts in frameMedian during an active
+                // episode so disappearing burner halo never makes a slow-cooling pot look
+                // like its excess (T - T_room) is rising, and rising stove glare never
+                // makes a steady burner look like its excess is falling.
+                const double room_tc = (room < room_temp_c) ? 1800.0 : 600.0;
+                room_temp_c += (1.0 - std::exp(-dt_r / room_tc)) * (room - room_temp_c);
+            }
+        }
+    }
     temp = t;
     if (t >= cfg.hot_threshold) {
         if (first_raw_hot_time <= 0.0) first_raw_hot_time = now;
@@ -323,7 +371,8 @@ void ThermalObserver::update(double t, double now, double room, bool compact_spo
     }
 
     if (t < activeThreshold()) {
-        if (timer_start > 0.0 && !cooling && elapsed(now) >= cfg.duration) {
+        const bool reloc_holding = isRelocEquilibrating(now) && reloc_donor_confirmed;
+        if (timer_start > 0.0 && !cooling && !reloc_holding && elapsed(now) >= cfg.duration) {
             latched = true;
         }
         return;
@@ -475,13 +524,27 @@ void ThermalObserver::update(double t, double now, double room, bool compact_spo
 
     const double engage_rate = -1.0 / cfg.max_cool_tau_s;
     const double release_rate = -1.0 / cfg.release_cool_tau_s;
-    const bool dropped_enough = (peak_c - smooth) >= eff_cool_drop;
+    const bool reloc_rollover_drop = reloc_eq_active && reloc_donor_confirmed &&
+                                     (now - peak_time) >= (5.0 * cfg.smooth_tc_s) &&
+                                     (peak_c - smooth) >= (0.6 * eff_cool_drop);
+    const bool dropped_enough = ((peak_c - smooth) >= eff_cool_drop) || reloc_rollover_drop;
 
     if (active_heat) {
         cooling = false;
         eq_stall_age = 0.0;
         eq_reanchored = false;
+        cancelRelocEquilibration();
     } else if (!cooling) {
+        if (reloc_eq_active) {
+            const double max_window = cfg.duration + cfg.cover_eq_hold_s;
+            if ((smooth - reloc_spawn_c) > cfg.reloc_max_rise_c ||
+                smooth > (reloc_donor_peak_c - 10.0) ||
+                (now - reloc_spawn_time) >= max_window ||
+                elapsed(now) >= max_window ||
+                ((now - reloc_spawn_time) >= 60.0 && !reloc_donor_confirmed)) {
+                cancelRelocEquilibration();
+            }
+        }
         if (dropped_enough && rate_per_s <= engage_rate) {
             cooling = true;
             cool_trough_c = smooth;
@@ -489,6 +552,7 @@ void ThermalObserver::update(double t, double now, double room, bool compact_spo
             eq_peak_time = now;
             eq_stall_age = 0.0;
             eq_reanchored = false;
+            cancelRelocEquilibration();
         }
     } else {
         if (smooth < cool_trough_c) {
@@ -543,7 +607,14 @@ void ThermalObserver::update(double t, double now, double room, bool compact_spo
         }
     }
 
-    if (timer_start > 0.0 && !cooling && elapsed(now) >= cfg.duration) {
+    const bool actively_climbing = (cfg.max_heat_tau_s > 0.0) &&
+                                   (s0 >= cfg.min_obs_weight) &&
+                                   (rate_per_s >= (1.0 / cfg.max_heat_tau_s));
+    if (reloc_eq_active && elapsed(now) >= cfg.duration && (!reloc_donor_confirmed || actively_climbing)) {
+        cancelRelocEquilibration();
+    }
+    const bool reloc_holding = isRelocEquilibrating(now) && reloc_donor_confirmed && !actively_climbing;
+    if (timer_start > 0.0 && !cooling && !reloc_holding && elapsed(now) >= cfg.duration) {
         latched = true;
     }
 }
